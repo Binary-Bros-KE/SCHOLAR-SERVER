@@ -1,0 +1,49 @@
+# Production reverse proxy for tenant subdomains (https://<slug>.scholarmanagement.app).
+# Run the API with TRUST_PROXY=true, TENANT_BASE_DOMAIN=scholarmanagement.app and the API
+# port reachable only from this proxy (bind HOST=127.0.0.1 or firewall it).
+#
+# Tenant isolation contract: the API selects the tenant from X-Scholar-Tenant-Host. nginx's
+# proxy_set_header REPLACES any client-supplied value, so a browser cannot claim another
+# tenant's host. Never forward $http_x_scholar_tenant_host, and never expose the API port
+# directly while TRUST_PROXY=true.
+
+upstream scholar_api {
+  server 127.0.0.1:3000;
+  keepalive 16;
+}
+
+server {
+  listen 443 ssl;
+  http2 on;
+  # Tenant slugs are single DNS labels; reserved names are rejected by the API.
+  server_name ~^(?<tenant>[a-z][a-z0-9-]{1,61}[a-z0-9])\.scholarmanagement\.app$;
+
+  ssl_certificate     /etc/letsencrypt/live/scholarmanagement.app/fullchain.pem;
+  ssl_certificate_key /etc/letsencrypt/live/scholarmanagement.app/privkey.pem;
+
+  root /srv/scholar/institution;   # REACT build output (dist)
+  index index.html;
+
+  location /web/ {
+    proxy_pass http://scholar_api;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_set_header Host $host;
+    # Overwritten from the real request Host; any client-sent value is discarded.
+    proxy_set_header X-Scholar-Tenant-Host $host;
+    # A single, proxy-observed address: the API rate-limits sign-in by the last value.
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto $scheme;
+  }
+
+  location / {
+    try_files $uri /index.html;
+  }
+}
+
+# Unknown hosts (including bare IP access) are refused rather than served a tenant.
+server {
+  listen 443 ssl default_server;
+  server_name _;
+  ssl_reject_handshake on;
+}

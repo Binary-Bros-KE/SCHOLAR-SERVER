@@ -1,0 +1,61 @@
+{
+  "name": "scholar-server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24 <25"
+  },
+  "scripts": {
+    "dev": "node --env-file-if-exists=.env --watch src/web-index.js",
+    "start": "node --env-file-if-exists=.env src/web-index.js",
+    "check": "node scripts/check.mjs",
+    "test": "node --test test/*.test.js test/domain/*.test.js",
+    "test:integration": "node --test --test-concurrency=1 integration/*.test.js",
+    "test:platform": "node --test integration/web-platform.test.js",
+    "test:billing": "node --test integration/platform-billing.test.js",
+    "test:monitoring": "node --test integration/platform-monitoring.test.js",
+    "test:security": "node --test integration/account-security.test.js",
+    "test:ui:security": "node scripts/test-security.mjs",
+    "platform:reset-mfa": "node scripts/account-security.mjs --reset-mfa",
+    "mail:inbox": "node scripts/account-security.mjs",
+    "mail:read": "node scripts/account-security.mjs --read",
+    "mail:purge": "node scripts/account-security.mjs --purge",
+    "test:recovery": "node scripts/test-recovery.mjs",
+    "dev:db": "node scripts/dev-db.mjs",
+    "dev:tenant": "node scripts/dev-tenant.mjs",
+    "test:dev-tenant": "node --test integration/dev-tenant.test.js",
+    "setup:platform": "node scripts/setup-platform.mjs",
+    "platform:revoke": "node scripts/setup-platform.mjs --revoke",
+    "setup:owner": "node scripts/setup-owner.mjs",
+    "db:preflight": "node scripts/database-backup.mjs preflight",
+    "db:backup": "node --env-file-if-exists=.env scripts/database-backup.mjs backup",
+    "db:restore-drill": "node --env-file-if-exists=.env scripts/database-backup.mjs drill",
+    "admin": "node --env-file-if-exists=.env src/admin.js",
+    "test:ui:platform": "node scripts/test-web-platform.mjs",
+    "test:ui:institution": "node scripts/test-web.mjs",
+    "test:ui:journey": "node scripts/test-journey.mjs",
+    "test:ui:queues": "node scripts/test-journey.mjs",
+    "test:ui:teaching": "node scripts/test-teaching-operations.mjs",
+    "test:reports": "node --test --test-concurrency=1 integration/web-operations.test.js integration/web-finance.test.js",
+    "test:ui:reports": "node scripts/test-institution-reports.mjs",
+    "test:progression": "node --test integration/web-teaching.test.js",
+    "test:academic-records": "node --test integration/web-teaching.test.js",
+    "test:grading": "node --test integration/grading.test.js",
+    "test:completion": "node --test integration/web-teaching.test.js",
+    "test:tenants": "node --test integration/tenants.test.js",
+    "test:ui:tenants": "node scripts/test-tenants.mjs",
+    "test:ui:completion": "node scripts/test-completion.mjs",
+    "test:ui:grading": "node scripts/test-grading.mjs",
+    "test:ui:academic-records": "node scripts/test-teaching-operations.mjs",
+    "test:appearance": "node --test integration/appearance.test.js",
+    "test:ui:appearance": "node scripts/test-appearance.mjs"
+  },
+  "dependencies": {
+    "pg": "8.23.1"
+  },
+  "devDependencies": {
+    "embedded-postgres": "17.11.0-beta.19",
+    "@playwright/test": "1.65.1"
+  }
+}
