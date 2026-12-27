@@ -28,6 +28,7 @@
     "dev:applications": "node --env-file-if-exists=.env scripts/dev-applications.mjs",
     "test:dev-tenant": "node --test integration/dev-tenant.test.js",
     "setup:platform": "node scripts/setup-platform.mjs",
+    "setup:schools": "node scripts/setup-schools.mjs",
     "platform:revoke": "node scripts/setup-platform.mjs --revoke",
     "setup:owner": "node scripts/setup-owner.mjs",
     "db:preflight": "node scripts/database-backup.mjs preflight",

@@ -8,15 +8,17 @@ REACT and ADMIN are deployed separately to Cloudflare and call this API over HTT
 | Address | Served by |
 | --- | --- |
 | `https://api.tanzhotelms.com` | this API (VPS, nginx → PM2). DNS-only record (grey cloud). |
-| `https://app.tanzhotelms.com` and `https://<school>.tanzhotelms.com` | REACT on Cloudflare |
+| `https://app.tanzhotelms.com` and each school address (`arobisca.`, `zoezi.`, `goldchild.`) | REACT on Cloudflare |
 | `https://admin.tanzhotelms.com` | ADMIN on Cloudflare |
 
 All addresses must be under one domain. The browser then treats the API and the apps as one
 site, so the sign-in cookie (`SameSite=Strict`) is sent with API calls.
 
-Other services already use some names on the domain (`server`, `hcc`, `barista-staging`). Their
-DNS records are grey (DNS only), so the `*` route to the app never reaches them, and
-`TENANT_RESERVED_SLUGS` stops a school from taking those names.
+The domain is shared with the hotel system, whose own sites are proxied subdomains (`cafe`, `club7`,
+`dashboard`), so there is no catch-all route: each school address is listed in
+`REACT/wrangler.jsonc`, and a new school needs its slug added there before its address works.
+`TENANT_RESERVED_SLUGS` stops a school from taking names other services use (`server`, `hcc`,
+`barista-staging`).
 
 To move to another domain: change `tanzhotelms.com` in `.env` and the nginx file here, in
 `wrangler.jsonc` and the `VITE_API_URL` build variable of REACT and ADMIN, then create the DNS
@@ -101,6 +103,9 @@ sudo certbot --nginx -d api.tanzhotelms.com
 
 # 7. First platform operator (asks for the email, name and password)
 PATH=~/opt/node-24/bin:$PATH npm run setup:platform
+
+# 8. The first client schools (arobisca, zoezi, goldchild; asks for each owner and password)
+PATH=~/opt/node-24/bin:$PATH npm run setup:schools
 ```
 
 ## Updating
