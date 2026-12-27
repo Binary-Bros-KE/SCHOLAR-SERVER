@@ -521,7 +521,7 @@ test(
         ).toBeVisible();
         await tenantPage
           .locator("nav[aria-label='Main navigation']")
-          .getByRole("button", { name: "Students", exact: true })
+          .getByRole("button", { name: "Student List", exact: true })
           .click();
         await expect(
           tenantPage.getByRole("region", { name: "Student statistics" }),

@@ -600,7 +600,7 @@ test(
         const openSchool = async (schoolId) => {
           await tenantPage.goto("about:blank");
           await tenantPage.goto(`${origin}/#${encodeURIComponent(`${schoolId}/admin/scoped`)}`);
-          await expect(tenantNav.getByRole("button", { name: "Students", exact: true })).toBeVisible();
+          await expect(tenantNav.getByRole("button", { name: "Student List", exact: true })).toBeVisible();
         };
         // By now Amina is reception in A.
         await openSchool(a.schoolId);

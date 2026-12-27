@@ -433,7 +433,7 @@ test(
         await expect(page.getByRole("heading", { name: greeting })).toBeVisible();
         await page.setViewportSize({ width: 390, height: 844 });
         await page.getByRole("button", { name: "Toggle navigation" }).click();
-        await nav(page).getByRole("button", { name: "Students", exact: true }).click();
+        await nav(page).getByRole("button", { name: "Student List", exact: true }).click();
         await expect(page.getByText("Brian Learner").first()).toBeVisible();
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
         await page.screenshot({ path: resolve(evidence, "web-01-mobile.png"), animations: "disabled", fullPage: true });
@@ -456,7 +456,7 @@ test(
         // Tutors land on their own dashboard: no admin pages, no workspace choice.
         await signIn(page, "tutor@web.test");
         await expect(nav(page).getByRole("button", { name: "My cohorts", exact: true })).toBeVisible();
-        assert.equal(await nav(page).getByRole("button", { name: "Students", exact: true }).count(), 0);
+        assert.equal(await nav(page).getByRole("button", { name: "Student List", exact: true }).count(), 0);
         assert.equal(await page.getByRole("button", { name: "Switch workspace" }).count(), 0);
         await page.getByRole("button", { name: "Sign out", exact: true }).click();
         // An auditor sees the read-only oversight pages, not admissions or settings.
@@ -473,7 +473,7 @@ test(
         await signIn(studentPage, "student@web.test");
         await expect(studentPage.getByRole("heading", { name: "Hello, Alicia" })).toBeVisible();
         assert.equal(await studentPage.getByText("Brian Learner").count(), 0);
-        assert.equal(await nav(studentPage).getByRole("button", { name: "Students", exact: true }).count(), 0);
+        assert.equal(await nav(studentPage).getByRole("button", { name: "Student List", exact: true }).count(), 0);
         await studentContext.close();
       },
     );
