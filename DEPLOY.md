@@ -7,13 +7,13 @@ REACT and ADMIN are deployed separately to Cloudflare and call this API over HTT
 
 | Address | Served by |
 | --- | --- |
-| `https://api.scholarmanagement.app` | this API (VPS, nginx → PM2). DNS-only record (grey cloud). |
-| `https://app.scholarmanagement.app` and `https://<school>.scholarmanagement.app` | REACT on Cloudflare |
-| `https://admin.scholarmanagement.app` | ADMIN on Cloudflare |
+| `https://api.tanzhotelms.com` | this API (VPS, nginx → PM2). DNS-only record (grey cloud). |
+| `https://app.tanzhotelms.com` and `https://<school>.tanzhotelms.com` | REACT on Cloudflare |
+| `https://admin.tanzhotelms.com` | ADMIN on Cloudflare |
 
 All addresses must be under one domain. The browser then treats the API and the apps as one
 site, so the sign-in cookie (`SameSite=Strict`) is sent with API calls.
-Replace `scholarmanagement.app` everywhere if you use another domain.
+Replace `tanzhotelms.com` everywhere if you use another domain.
 
 ## First install
 
@@ -37,12 +37,12 @@ Create `.env` in the repository folder:
 ```ini
 NODE_ENV=production
 HOST=127.0.0.1
-PORT=3100
+PORT=3150
 DATABASE_URL=postgresql://scholar:choose-a-strong-password@127.0.0.1:5432/scholar
 ACCOUNT_SECURITY_KEY_FILE=/home/evans/secrets/scholar-account-security.key
-WEB_ORIGIN=https://app.scholarmanagement.app
-ADMIN_ORIGIN=https://admin.scholarmanagement.app
-TENANT_BASE_DOMAIN=scholarmanagement.app
+WEB_ORIGIN=https://app.tanzhotelms.com
+ADMIN_ORIGIN=https://admin.tanzhotelms.com
+TENANT_BASE_DOMAIN=tanzhotelms.com
 TRUST_PROXY=true
 ```
 
@@ -51,13 +51,13 @@ Pick a `PORT` that no other app on the VPS uses, and use the same port in the ng
 ```bash
 # 4. Start (migrations run automatically on start)
 pm2 start ecosystem.config.cjs && pm2 save
-curl -s http://127.0.0.1:3100/ready        # {"status":"ready"}
+curl -s http://127.0.0.1:3150/ready        # {"status":"ready"}
 
 # 5. nginx + TLS
 sudo cp deploy/nginx-scholar-api.conf /etc/nginx/sites-available/scholar-api
 sudo ln -s /etc/nginx/sites-available/scholar-api /etc/nginx/sites-enabled/
 sudo nginx -t && sudo systemctl reload nginx
-sudo certbot --nginx -d api.scholarmanagement.app
+sudo certbot --nginx -d api.tanzhotelms.com
 
 # 6. First platform operator and institution
 npm run setup:platform

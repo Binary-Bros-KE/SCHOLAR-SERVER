@@ -27,6 +27,11 @@ export const reservedSlugs = new Set([
   "schooldesk",
   "school-desk",
   "tanz",
+  // Names already used on the domain by other services, e.g. TENANT_RESERVED_SLUGS=server,hcc
+  ...String(process.env.TENANT_RESERVED_SLUGS ?? "")
+    .split(",")
+    .map((x) => x.trim().toLowerCase())
+    .filter(Boolean),
 ]);
 export function tenantSlug(value) {
   if (
