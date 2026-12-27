@@ -122,6 +122,23 @@ PATH=~/opt/node-24/bin:$PATH npm run setup:schools
 
 ## Updating
 
+Pushing to `main` deploys by itself within about a minute. Cron runs `deploy/auto-deploy.sh`
+every minute; when `origin/main` has moved it:
+
+1. tests the new commit in a separate checkout (`npm test` and `npm run check`), leaving the
+   running copy alone if anything fails;
+2. pulls, installs packages and reloads PM2 (migrations run as the API starts);
+3. checks `/ready`, and puts the previous commit back if the API does not come up.
+
+A commit that fails is skipped until a newer one is pushed. Follow it with
+`tail -f ~/logs/school-desk-deploy.log`. The cron line:
+
+```
+* * * * * /home/evans/apps/school-desk-server/deploy/auto-deploy.sh
+```
+
+To update by hand instead:
+
 ```bash
 cd ~/apps/school-desk-server && git pull --ff-only \
   && PATH=~/opt/node-24/bin:$PATH npm ci --omit=dev && pm2 reload school-desk-api
