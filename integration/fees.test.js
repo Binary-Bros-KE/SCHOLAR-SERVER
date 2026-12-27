@@ -199,4 +199,68 @@ test("fees: balances, recording and cancelling payments, and the student's own s
     await refused(api("/my-fees", null, accountant, A), 403);
     await refused(record({ studentId: s2.studentId, amountMinor: 100, paymentMethodId: cash, paidOn: today }, student, as("student")), 403);
   });
+
+  await t.test("discounts lower the fee; a plan shows what is overdue", async () => {
+    const command = (action, input, auth = owner, ctx = as("admin", "true")) => api("/fees/commands", { operationId: randomUUID(), action, input }, auth, ctx);
+    const day = (offset) => new Date(Date.parse(today + "T00:00:00Z") + offset * 86400000).toISOString().slice(0, 10);
+    const statement = () => ok(api("/fees/statement", null, owner, as("admin", "true"), { id: s2.studentId }));
+    // s2 owes the whole 35,000.
+    await refused(command("discount.add", { studentId: s2.studentId, amountMinor: 500000, reason: "Sibling" }, accountant, A), 403);
+    await refused(command("discount.add", { studentId: s2.studentId, amountMinor: 3500001, reason: "Too much" }), 409, "FEE_EXCEEDS_BALANCE");
+    await refused(command("discount.add", { studentId: s2.studentId, amountMinor: 500000, reason: " " }), 400, "FEE_INVALID_REASON");
+    const discount = await ok(command("discount.add", { studentId: s2.studentId, amountMinor: 500000, reason: "Sibling discount" }));
+    assert.equal(discount.balanceMinor, "3000000");
+    let s = await statement();
+    assert.equal(s.student.courseFeeMinor, "3500000");
+    assert.equal(s.student.discountMinor, "500000");
+    assert.equal(s.student.feeMinor, "3000000");
+    assert.equal(s.discounts[0].reason, "Sibling discount");
+
+    // The plan must cover the fee after discounts, in date order.
+    const plan = (instalments, auth, ctx) => command("plan.set", { studentId: s2.studentId, instalments }, auth, ctx);
+    await refused(plan([{ dueOn: day(-10), amountMinor: 3500000 }]), 400, "FEE_PLAN_TOTAL");
+    await refused(plan([{ dueOn: day(5), amountMinor: 1500000 }, { dueOn: day(5), amountMinor: 1500000 }]), 400, "FEE_PLAN_DATES");
+    await ok(
+      plan(
+        [
+          { dueOn: day(-10), amountMinor: 1000000 },
+          { dueOn: day(-1), amountMinor: 1000000 },
+          { dueOn: day(30), amountMinor: 1000000 },
+        ],
+        accountant,
+        A,
+      ),
+    );
+    await ok(record({ studentId: s2.studentId, amountMinor: 1500000, paymentMethodId: cash, paidOn: today }, accountant, A));
+    s = await statement();
+    assert.equal(s.student.overdueMinor, "500000");
+    assert.equal(s.student.nextDueOn, day(-1));
+    assert.deepEqual(
+      s.instalments.map((x) => [x.status, x.paidMinor]),
+      [
+        ["paid", "1000000"],
+        ["overdue", "500000"],
+        ["upcoming", "0"],
+      ],
+    );
+    const overdue = await ok(api("/fees", null, owner, as("admin", "true"), { filter: "overdue" }));
+    assert.deepEqual(
+      overdue.rows.map((r) => r.id),
+      [s2.studentId],
+    );
+    assert.equal(overdue.stats.overdue, 1);
+
+    // Cancelling the discount puts the amount back; overdue is capped by the fee.
+    await refused(command("discount.cancel", { discountId: discount.discountId, reason: "Not a sibling" }, accountant, A), 403);
+    await ok(command("discount.cancel", { discountId: discount.discountId, reason: "Not a sibling" }));
+    await refused(command("discount.cancel", { discountId: discount.discountId, reason: "Again" }), 409, "FEE_DISCOUNT_CANCELLED");
+    s = await statement();
+    assert.equal(s.student.balanceMinor, "2000000");
+    assert.equal(s.discounts[0].cancelReason, "Not a sibling");
+    await ok(plan([]));
+    s = await statement();
+    assert.equal(s.instalments.length, 0);
+    assert.equal(s.student.overdueMinor, "0");
+    assert.equal(s.student.hasPlan, false);
+  });
 });
