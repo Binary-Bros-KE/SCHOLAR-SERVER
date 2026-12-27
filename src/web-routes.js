@@ -1,5 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import { receiptPdf } from "./receipt-pdf.js";
+import { SESSION_HOURS } from "./service.js";
 import { fail } from "./errors.js";
 import { operatorPassword } from "./validation.js";
 import { webContext } from "./web-context.js";
@@ -25,8 +26,12 @@ export function createWebRoutes({
   const platform = surface === "platform";
   const baseCookie = platform ? "scholar_platform" : "scholar_web";
   const cookieName = secureCookies ? "__Host-" + baseCookie : baseCookie;
+  // School sign-ins keep their cookie when the app or browser closes (it lasts as long as the
+  // session); the operator console's cookie ends with the browser.
   const cookie = (value, clear = false) =>
-    `${cookieName}=${value}; Path=/; HttpOnly; SameSite=Strict${secureCookies ? "; Secure" : ""}${clear ? "; Max-Age=0" : ""}`;
+    `${cookieName}=${value}; Path=/; HttpOnly; SameSite=Strict${secureCookies ? "; Secure" : ""}${
+      clear ? "; Max-Age=0" : platform ? "" : `; Max-Age=${SESSION_HOURS * 3600}`
+    }`;
   return async (request, response, url, send) => {
     const path = platform
         ? url.pathname.replace(/^\/admin\//, "/web/")
@@ -311,6 +316,7 @@ export function createWebRoutes({
     }
     if (!tokenPattern.test(token ?? "")) fail(401, "UNAUTHORIZED");
     const browser = await service.browserSession(token, surface);
+    if (!platform && (await service.renewSession(token))) response.setHeader("Set-Cookie", cookie(token));
     if (method !== "GET") {
       const csrf = request.headers["x-scholar-csrf"];
       if (

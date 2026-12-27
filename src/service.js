@@ -67,6 +67,8 @@ async function audit(client, schoolId, actorId, event, entityId, details = {}) {
   );
 }
 
+// How long a school sign-in lasts after it was last used.
+export const SESSION_HOURS = 24;
 async function session(client, accessToken) {
   validate.token(accessToken);
   const { rows } = await client.query(
@@ -332,10 +334,12 @@ export function createService(
       if (matches.length > 1) fail(409, "SCHOOL_ADDRESS_REQUIRED");
       const user = matches[0];
       const accessToken = issueToken();
+      // School sign-ins last a day from last use (see renewSession); operators, who can reach
+      // every institution, keep a fixed 8 hours.
       const result = await pool.query(
         `INSERT INTO sessions(token_hash, user_id, expires_at)
-        VALUES ($1, $2, now() + interval '8 hours') RETURNING expires_at`,
-        [hashToken(accessToken), user.id],
+        VALUES ($1, $2, now() + make_interval(hours => $3)) RETURNING expires_at`,
+        [hashToken(accessToken), user.id, scope.platform ? 8 : SESSION_HOURS],
       );
       return {
         accessToken,
@@ -359,6 +363,17 @@ export function createService(
       });
     },
 
+    // Pushes a school sign-in back to a full day from now, at most once an hour. It runs on its
+    // own, outside the request's transaction. True when renewed, so the cookie is renewed too.
+    async renewSession(accessToken) {
+      const r = await pool.query(
+        `UPDATE sessions SET expires_at = now() + make_interval(hours => $2)
+         WHERE token_hash = $1 AND revoked_at IS NULL AND expires_at > now()
+           AND expires_at < now() + make_interval(hours => $2 - 1)`,
+        [hashToken(accessToken), SESSION_HOURS],
+      );
+      return r.rowCount === 1;
+    },
     async logout(accessToken) {
       validate.token(accessToken);
       await pool.query(
