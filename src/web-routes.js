@@ -62,7 +62,7 @@ export function createWebRoutes({
       "Content-Security-Policy",
       "default-src 'none'; frame-ancestors 'none'",
     );
-    response.setHeader("Vary", "Cookie");
+    response.setHeader("Vary", "Origin, Cookie");
     const tenantRequest = platform
       ? { origin, slug: null }
       : tenantRequestOrigin(

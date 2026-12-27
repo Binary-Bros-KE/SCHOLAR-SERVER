@@ -52,7 +52,7 @@ try {
     password,
   });
   console.log(
-    `Institution created: ${result.schoolId}. Sign in at http://127.0.0.1:5173 with your owner email and password.`,
+    `Institution created: ${result.schoolId}. Sign in at http://localhost:5173 with your owner email and password.`,
   );
 } finally {
   rl.close();

@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { postgresFixture } from "./postgres-fixture.js";
+import { frontendDir, frontendVite } from "./frontend.js";
 import { migrate } from "../src/database.js";
 import { createService } from "../src/service.js";
 import { createApp } from "../src/app.js";
@@ -433,7 +434,7 @@ test(
         const child = spawn(
           process.execPath,
           [
-            resolve("../ADMIN/node_modules/vite/bin/vite.js"),
+            frontendVite("ADMIN"),
             "--host",
             "127.0.0.1",
             "--port",
@@ -441,8 +442,8 @@ test(
             "--strictPort",
           ],
           {
-            cwd: resolve("../ADMIN"),
-            env: { ...process.env, SCHOLAR_API_TARGET: base },
+            cwd: frontendDir("ADMIN"),
+            env: { ...process.env, VITE_API_URL: base },
             windowsHide: true,
             stdio: ["ignore", "pipe", "pipe"],
           },

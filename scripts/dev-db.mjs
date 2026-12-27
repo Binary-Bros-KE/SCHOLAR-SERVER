@@ -53,7 +53,7 @@ const envPath = resolve(".env");
 try {
   await writeFile(
     envPath,
-    `HOST=127.0.0.1\nPORT=3000\nWEB_ORIGIN=http://127.0.0.1:5173\nDATABASE_URL=postgresql://scholar_local:${config.password}@127.0.0.1:${config.port}/postgres\n`,
+    `HOST=127.0.0.1\nPORT=3000\nWEB_ORIGIN=http://localhost:5173\nADMIN_ORIGIN=http://localhost:5174\nDATABASE_URL=postgresql://scholar_local:${config.password}@127.0.0.1:${config.port}/postgres\n`,
     { flag: "wx", mode: 0o600 },
   );
   console.log("Created ignored .env for the local database.");

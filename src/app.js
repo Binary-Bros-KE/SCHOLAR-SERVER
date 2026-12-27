@@ -86,6 +86,34 @@ export function createApp({
     surface: "platform",
     limitAuth: (request) => limitAuth(request.socket.remoteAddress),
   });
+  // The frontends are hosted separately and call this API directly, so the browser
+  // needs CORS approval. Only the configured app origins (and school subdomains) get it;
+  // the per-route origin checks still decide whether a request is allowed.
+  function corsOrigin(origin, path) {
+    if (!origin) return null;
+    if (path.startsWith("/admin/")) return origin === adminOrigin ? origin : null;
+    if (!path.startsWith("/web/")) return null;
+    if (origin === webOrigin) return origin;
+    try {
+      const page = new URL(origin),
+        configured = new URL(webOrigin);
+      if (page.origin !== origin) return null;
+      if (
+        !secureCookies &&
+        page.protocol === "http:" &&
+        page.port === configured.port &&
+        page.hostname.endsWith(".localhost")
+      )
+        return origin;
+      if (
+        page.protocol === "https:" &&
+        page.port === "" &&
+        page.hostname.endsWith("." + tenantBaseDomain)
+      )
+        return origin;
+    } catch {}
+    return null;
+  }
   const server = createServer(async (request, response) => {
     response.setHeader("Content-Type", "application/json; charset=utf-8");
     response.setHeader("Cache-Control", "no-store");
@@ -98,6 +126,23 @@ export function createApp({
       const url = new URL(request.url, "http://localhost");
       const path = url.pathname;
       const method = request.method;
+      const allowed = corsOrigin(request.headers.origin, path);
+      response.setHeader("Vary", "Origin");
+      if (allowed) {
+        response.setHeader("Access-Control-Allow-Origin", allowed);
+        response.setHeader("Access-Control-Allow-Credentials", "true");
+      }
+      if (method === "OPTIONS") {
+        if (!allowed) fail(403, "ORIGIN_FORBIDDEN");
+        response.setHeader("Access-Control-Allow-Methods", "GET, POST");
+        response.setHeader(
+          "Access-Control-Allow-Headers",
+          "Accept, Content-Type, X-Scholar-CSRF",
+        );
+        response.setHeader("Access-Control-Max-Age", "600");
+        send(204);
+        return;
+      }
       if (await webRoutes(request, response, url, send)) return;
       if (await adminRoutes(request, response, url, send)) return;
       if (webOnly && !["/health", "/ready"].includes(path))

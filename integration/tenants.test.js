@@ -6,6 +6,7 @@ import { spawn } from "node:child_process";
 import { resolve } from "node:path";
 import { mkdir } from "node:fs/promises";
 import { postgresFixture } from "./postgres-fixture.js";
+import { frontendDir, frontendVite } from "./frontend.js";
 import { migrate } from "../src/database.js";
 import { createService } from "../src/service.js";
 import { createApp } from "../src/app.js";
@@ -370,15 +371,15 @@ test(
           const child = spawn(
             process.execPath,
             [
-              resolve("../" + app + "/node_modules/vite/bin/vite.js"),
+              frontendVite(app),
               "--host",
               "127.0.0.1",
               "--port",
               String(p),
             ],
             {
-              cwd: resolve("../" + app),
-              env: { ...process.env, SCHOLAR_API_TARGET: base },
+              cwd: frontendDir(app),
+              env: { ...process.env, VITE_API_URL: base },
               windowsHide: true,
               stdio: ["ignore", "pipe", "pipe"],
             },

@@ -14,8 +14,8 @@ export function serverConfig(env = process.env) {
   const databaseUrl = readSecret("DATABASE_URL", env),
     keyFile = env.OFFLINE_SIGNING_KEY_FILE,
     webOnly = env.SCHOLAR_WEB_ONLY === "true";
-  const webOrigin = env.WEB_ORIGIN || "http://127.0.0.1:5173";
-  const adminOrigin = env.ADMIN_ORIGIN || "http://127.0.0.1:5174";
+  const webOrigin = env.WEB_ORIGIN || "http://localhost:5173";
+  const adminOrigin = env.ADMIN_ORIGIN || "http://localhost:5174";
   let parsedAdmin;
   try {
     parsedAdmin = new URL(adminOrigin);
