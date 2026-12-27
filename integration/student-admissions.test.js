@@ -237,6 +237,24 @@ test(
         )
       ).rows;
       assert.deepEqual(grant, [{ scope_ids: [admitted.studentId] }]);
+
+      // An administrator resets the password (no inbox access, a quiz waiting): the new one works,
+      // the old one doesn't, and the student's open session is signed out.
+      const detail = await ok(
+        await fetch(base + "/web/student-directory/detail?" + new URLSearchParams({ schoolId: a.schoolId, legacy: "true", workspace: "admin", id: admitted.studentId }), {
+          headers: { Origin: origin, Cookie: owner.cookie },
+        }),
+      );
+      assert.deepEqual(detail.login, { email: "amina@example.com", canReset: true });
+      const reset = (body, auth = owner, school = a.schoolId) => api("/student-directory/password", body, auth, school);
+      await refused(await reset({ studentId: admitted.studentId, password: "1234" }), 400, "PASSWORD_TOO_SHORT");
+      await refused(await reset({ studentId: admitted.studentId, password: "New quiz password" }, other, b.schoolId), 404, "STUDENT_NOT_FOUND");
+      assert.deepEqual(await ok(await reset({ studentId: admitted.studentId, password: "New quiz password" })), { reset: true, email: "amina@example.com" });
+      assert.equal((await fetch(base + "/web/session", { headers: { Cookie: cookie } })).status, 401, "old session signed out");
+      assert.equal((await signIn("+254712345678")).status, 401);
+      assert.equal((await signIn("New quiz password")).status, 200);
+      const audit = (await pool.query("SELECT details FROM audit_events WHERE school_id=$1 AND event='student.password_reset'", [a.schoolId])).rows;
+      assert.deepEqual(audit, [{ details: { email: "amina@example.com" } }]);
     });
 
     await t.test("invalid or conflicting admissions are refused without side effects", async () => {

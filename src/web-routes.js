@@ -588,6 +588,10 @@ export function createWebRoutes({
       );
       return true;
     }
+    if (method === "POST" && path === "/web/student-directory/password") {
+      send(200, await service.adminStudentPassword(token, schoolId, context, await readBody(request, 4096)));
+      return true;
+    }
     if (method === "GET" && path === "/web/student-directory/detail") {
       send(
         200,

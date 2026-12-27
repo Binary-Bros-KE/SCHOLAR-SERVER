@@ -1,5 +1,6 @@
 import { authorizeWebRoles } from "./web-context.js";
 import { fail } from "./errors.js";
+import { hashPassword } from "./security.js";
 import * as v from "./validation.js";
 
 // The institution-wide student list for administrators, with each student's admission record.
@@ -10,6 +11,17 @@ const STATUS = ["active", "archived", "all"];
 const isAlumnus = (r) => `EXISTS(SELECT 1 FROM graduations g WHERE g.school_id=${r}.school_id AND g.student_id=${r}.entity_id AND g.status='graduated')
   AND NOT EXISTS(SELECT 1 FROM course_enrollments e WHERE e.school_id=${r}.school_id AND e.student_id=${r}.entity_id AND e.status='active'
     AND NOT EXISTS(SELECT 1 FROM graduations g WHERE g.school_id=e.school_id AND g.enrollment_id=e.id AND g.status='graduated'))`;
+// The student's own sign-in: the login whose student workspace covers this student.
+const studentLogin = async (c, s, studentId) =>
+  (
+    await c.query(
+      `SELECT u.id,u.email,
+         EXISTS(SELECT 1 FROM workspace_assignments o WHERE o.school_id=w.school_id AND o.user_id=u.id AND o.workspace<>'student') AS staff
+       FROM workspace_assignments w JOIN users u ON u.id=w.user_id AND u.school_id=w.school_id
+       WHERE w.school_id=$1 AND w.workspace='student' AND $2=ANY(w.scope_ids) ORDER BY u.email LIMIT 1`,
+      [s, studentId],
+    )
+  ).rows[0] ?? null;
 export function createStudentDirectoryService(pool, { withSchool }) {
   const within = (token, s, context, work) =>
     withSchool(
@@ -18,7 +30,7 @@ export function createStudentDirectoryService(pool, { withSchool }) {
       false,
       async (c, user, m) => {
         await authorizeWebRoles(c, token, s, user.user_id, m, context, ["super_admin"]);
-        return work(c);
+        return work(c, user.user_id);
       },
       true,
     );
@@ -101,13 +113,39 @@ export function createStudentDirectoryService(pool, { withSchool }) {
             [s, id],
           )
         ).rows;
+        const login = await studentLogin(c, s, id);
         return {
           student,
           admission: admission ?? null,
           courses,
           application: application ?? null,
           payments,
+          login: login && { email: login.email, canReset: !login.staff },
         };
+      });
+    },
+    // An administrator sets a new password for a student who can't reset it by email (no access
+    // to their inbox, a quiz waiting). Every session of that login is signed out.
+    adminStudentPassword(token, s, context, input) {
+      v.fields(input, ["studentId", "password"]);
+      const studentId = v.uuid(input.studentId);
+      const password = v.password(input.password);
+      return within(token, s, context, async (c, actor) => {
+        if (!(await c.query("SELECT 1 FROM sync_records WHERE school_id=$1 AND entity_type='student' AND entity_id=$2 AND NOT deleted", [s, studentId])).rowCount)
+          fail(404, "STUDENT_NOT_FOUND");
+        const login = await studentLogin(c, s, studentId);
+        if (!login) fail(404, "STUDENT_LOGIN_NOT_FOUND");
+        // A login that also works as staff is changed from Employees, not from a student record.
+        if (login.staff) fail(409, "STUDENT_LOGIN_IS_STAFF");
+        await c.query("UPDATE users SET password_hash=$3 WHERE school_id=$1 AND id=$2", [s, login.id, await hashPassword(password)]);
+        await c.query("UPDATE sessions SET revoked_at=now() WHERE user_id=$1 AND revoked_at IS NULL", [login.id]);
+        await c.query("INSERT INTO audit_events(school_id,actor_id,event,entity_id,details) VALUES($1,$2,'student.password_reset',$3,$4)", [
+          s,
+          actor,
+          studentId,
+          { email: login.email },
+        ]);
+        return { reset: true, email: login.email };
       });
     },
   };
