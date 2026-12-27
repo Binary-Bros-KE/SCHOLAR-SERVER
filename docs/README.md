@@ -29,6 +29,8 @@ The frontends call `http://localhost:3000` by default. To use another API, set `
 the frontend's `.env`. The API only accepts calls from the addresses in its `WEB_ORIGIN` and
 `ADMIN_ORIGIN` settings (plus school subdomains such as `http://greenfield.localhost:5173`).
 
+Each school also has its own local address, as in production: `http://<school-slug>.localhost:5173` (the test school is `http://scholar-dev.localhost:5173`).
+
 Accounts work as soon as they are created. There are no invitations or activation steps.
 Students sign in with their email and phone number from admission.
 
