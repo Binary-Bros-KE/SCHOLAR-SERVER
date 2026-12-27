@@ -261,6 +261,55 @@ test("classroom: tutors plan lessons, take attendance, set and mark quizzes and 
     await ok(tutorCommand("quiz.close", {}, { id: quiz.id, version: view.quiz.version }));
   });
 
+  await t.test("timed quizzes: questions show from Start, the clock is kept on the server and late answers are refused", async () => {
+    const question = { id: randomUUID(), type: "choice", prompt: "Grind for espresso?", points: 1, options: ["Fine", "Coarse"], answer: 0 };
+    const create = (extra) => tutorCommand("quiz.create", { cohortId: cohort.id, title: "Timed check", questions: [question], ...extra });
+    await refused(create({ timeLimitMinutes: 0 }), 400, "CLASSROOM_INVALID_TIME_LIMIT");
+    await refused(create({ timeLimitMinutes: 1.5 }), 400, "CLASSROOM_INVALID_TIME_LIMIT");
+    const publish = async (id) => {
+      const draft = await ok(api("/classroom/quiz", null, tutor, T, { id }));
+      await ok(tutorCommand("quiz.publish", {}, { id, version: draft.quiz.version }));
+    };
+    const timed = await ok(create({ timeLimitMinutes: 10 })),
+      untimed = await ok(create({}));
+    await publish(timed.id);
+    await publish(untimed.id);
+    await refused(studentCommand("quiz.start", { quizId: untimed.id }), 400, "QUIZ_NOT_TIMED");
+
+    // Before Start the questions stay hidden and answers are refused.
+    let view = await ok(api("/learning/quiz", null, student, S, { id: timed.id }));
+    assert.equal(view.quiz.timeLimitMinutes, 10);
+    assert.deepEqual(view.quiz.questions, []);
+    assert.equal(view.attempt, null);
+    await refused(studentCommand("quiz.submit", { quizId: timed.id, answers: { [question.id]: 0 } }), 409, "QUIZ_NOT_STARTED");
+
+    // Starting twice keeps the first start.
+    const started = await ok(studentCommand("quiz.start", { quizId: timed.id }));
+    assert.equal(Date.parse(started.endsAt) - Date.parse(started.startedAt), 10 * 60000);
+    assert.equal((await ok(studentCommand("quiz.start", { quizId: timed.id }))).startedAt, started.startedAt);
+    view = await ok(api("/learning/quiz", null, student, S, { id: timed.id }));
+    assert.equal(view.quiz.questions.length, 1);
+    assert.equal(view.quiz.questions[0].answer, undefined, "answers stay hidden");
+    assert.equal((await ok(api("/learning", null, student, S))).quizzes.find((q) => q.id === timed.id).startedAt, started.startedAt);
+
+    // Answers sent just after time runs out still count; much later they are refused.
+    await ok(studentCommand("quiz.start", { quizId: timed.id }, student2));
+    const startedAgo = (who, minutes) =>
+      pool.query("UPDATE quiz_attempts SET started_at=now()-make_interval(mins=>$3) WHERE school_id=$1 AND quiz_id=$2 AND student_id=$4", [
+        a.schoolId,
+        timed.id,
+        minutes,
+        studentId(who),
+      ]);
+    await startedAgo(s1, 11);
+    await startedAgo(s2, 13);
+    assert.equal((await ok(studentCommand("quiz.submit", { quizId: timed.id, answers: { [question.id]: 0 } }))).status, "marked");
+    await refused(studentCommand("quiz.submit", { quizId: timed.id, answers: { [question.id]: 0 } }, student2), 409, "QUIZ_TIME_UP");
+    const tutorView = await ok(api("/classroom/quiz", null, tutor, T, { id: timed.id }));
+    assert.equal(tutorView.quiz.timeLimitMinutes, 10);
+    assert.ok(tutorView.submissions[0].startedAt, "the tutor sees when the student started");
+  });
+
   await t.test("grades use the course's weighted exams", async () => {
     await refused(
       tutorCommand("grades.save", { cohortId: cohort.id, rows: [{ studentId: studentId(s1), scores: { [randomUUID()]: 50 } }] }),

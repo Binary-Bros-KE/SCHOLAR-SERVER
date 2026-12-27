@@ -59,11 +59,14 @@ export function timetableDates(schedule, from, weeks, { startDate, endDate }) {
 
 export const QUESTION_TYPES = ["choice", "truefalse", "short"];
 export function quizInput(input) {
-  v.fields(input, ["title", "instructions", "opensAt", "dueAt", "questions"], ["title", "questions"]);
+  v.fields(input, ["title", "instructions", "opensAt", "dueAt", "timeLimitMinutes", "questions"], ["title", "questions"]);
   const title = text(input.title, 120, "TITLE", true),
     opensAt = instant(input.opensAt),
-    dueAt = instant(input.dueAt);
+    dueAt = instant(input.dueAt),
+    // Minutes each student has from pressing Start; none for an untimed quiz.
+    timeLimitMinutes = input.timeLimitMinutes ?? null;
   if (opensAt && dueAt && dueAt <= opensAt) invalid("DATES");
+  if (timeLimitMinutes !== null && (!Number.isSafeInteger(timeLimitMinutes) || timeLimitMinutes < 1 || timeLimitMinutes > 600)) invalid("TIME_LIMIT");
   if (!Array.isArray(input.questions) || !input.questions.length || input.questions.length > 100) invalid("QUESTIONS");
   const ids = new Set();
   const questions = input.questions.map((q) => {
@@ -94,6 +97,7 @@ export function quizInput(input) {
     instructions: text(input.instructions, 2000, "INSTRUCTIONS"),
     opensAt,
     dueAt,
+    timeLimitMinutes,
     questions,
     totalPoints: questions.reduce((n, q) => n + q.points, 0),
   };

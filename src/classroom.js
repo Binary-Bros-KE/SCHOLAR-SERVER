@@ -33,7 +33,7 @@ const lessonFrom = `cohort_lessons l JOIN cohorts c ON c.school_id=l.school_id A
  JOIN courses co ON co.school_id=c.school_id AND co.id=c.course_id`;
 const quizSelect = `z.id,z.cohort_id AS "cohortId",c.name AS "cohortName",co.payload->>'color' AS "courseColor",z.title,z.instructions,
  z.total_points AS "totalPoints",jsonb_array_length(z.questions)::int AS "questionCount",z.opens_at AS "opensAt",z.due_at AS "dueAt",
- z.status,z.results_released AS "resultsReleased",z.version,z.created_at AS "createdAt",
+ z.time_limit_minutes AS "timeLimitMinutes",z.status,z.results_released AS "resultsReleased",z.version,z.created_at AS "createdAt",
  (z.status='published' AND (z.opens_at IS NULL OR z.opens_at<=now()) AND (z.due_at IS NULL OR z.due_at>now())) AS "isOpen"`;
 const quizFrom = `cohort_quizzes z JOIN cohorts c ON c.school_id=z.school_id AND c.id=z.cohort_id
  JOIN courses co ON co.school_id=c.school_id AND co.id=c.course_id`;
@@ -41,6 +41,9 @@ const quizCounts = `(SELECT count(*) FROM quiz_submissions q WHERE q.school_id=z
  (SELECT count(*) FROM quiz_submissions q WHERE q.school_id=z.school_id AND q.quiz_id=z.id AND q.status='submitted')::int AS "toMark",
  (SELECT count(*) FROM cohort_members m WHERE m.school_id=z.school_id AND m.cohort_id=z.cohort_id AND m.left_at IS NULL)::int AS students`;
 const percent = (score, total) => (score == null ? null : Math.round((Number(score) * 10000) / total) / 100);
+
+// How long after a timed quiz ends its answers are still accepted, for slow connections.
+const SUBMIT_GRACE_MS = 2 * 60 * 1000;
 
 export function createClassroomService(pool, { withSchool }) {
   const one = async (c, sql, args) => (await c.query(sql, args)).rows[0];
@@ -267,8 +270,8 @@ export function createClassroomService(pool, { withSchool }) {
       const d = quizInput(rest),
         id = randomUUID();
       await c.query(
-        "INSERT INTO cohort_quizzes(school_id,id,cohort_id,title,instructions,questions,total_points,opens_at,due_at,created_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
-        [s, id, cohort.id, d.title, d.instructions, JSON.stringify(d.questions), d.totalPoints, d.opensAt, d.dueAt, who.userId],
+        "INSERT INTO cohort_quizzes(school_id,id,cohort_id,title,instructions,questions,total_points,opens_at,due_at,time_limit_minutes,created_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
+        [s, id, cohort.id, d.title, d.instructions, JSON.stringify(d.questions), d.totalPoints, d.opensAt, d.dueAt, d.timeLimitMinutes, who.userId],
       );
       return { result: { id }, entityId: id };
     }
@@ -282,13 +285,14 @@ export function createClassroomService(pool, { withSchool }) {
         // Questions are fixed once a student has answered them.
         if (await submissionCount(c, s, quiz.id)) fail(409, "QUIZ_HAS_SUBMISSIONS");
         const d = quizInput(body);
-        await set("title=$3,instructions=$4,questions=$5,total_points=$6,opens_at=$7,due_at=$8", [
+        await set("title=$3,instructions=$4,questions=$5,total_points=$6,opens_at=$7,due_at=$8,time_limit_minutes=$9", [
           d.title,
           d.instructions,
           JSON.stringify(d.questions),
           d.totalPoints,
           d.opensAt,
           d.dueAt,
+          d.timeLimitMinutes,
         ]);
       } else if (action === "quiz.publish" || action === "quiz.close") {
         v.fields(body, []);
@@ -377,6 +381,17 @@ export function createClassroomService(pool, { withSchool }) {
         [s, studentId],
       )
     ).rows;
+  // A timed quiz's clock for this student: when they started, and when it ends (the time
+  // limit or the due date, whichever comes first). Null before Start, or for an untimed quiz.
+  async function quizAttempt(c, s, who, quiz) {
+    if (!quiz.timeLimitMinutes) return null;
+    const a = await one(c, "SELECT started_at FROM quiz_attempts WHERE school_id=$1 AND quiz_id=$2 AND student_id=$3", [s, quiz.id, who.studentId]);
+    if (!a) return null;
+    let ends = a.started_at.getTime() + quiz.timeLimitMinutes * 60000;
+    if (quiz.dueAt) ends = Math.min(ends, new Date(quiz.dueAt).getTime());
+    return { startedAt: a.started_at.toISOString(), endsAt: new Date(ends).toISOString() };
+  }
+
   async function studentQuiz(c, s, who, id, lock = false) {
     v.uuid(id);
     // A student sees a cohort's published quizzes while a member, and keeps seeing ones they submitted.
@@ -504,8 +519,9 @@ export function createClassroomService(pool, { withSchool }) {
         const quiz = await ownQuiz(c, s, who, id);
         const subs = (
           await c.query(
-            `SELECT q.id,q.student_id AS "studentId",${studentName} AS name,r.payload->>'admissionNumber' AS "admissionNumber",q.status,q.score::float AS score,q.submitted_at AS "submittedAt",q.version
+            `SELECT q.id,q.student_id AS "studentId",${studentName} AS name,r.payload->>'admissionNumber' AS "admissionNumber",q.status,q.score::float AS score,q.submitted_at AS "submittedAt",a.started_at AS "startedAt",q.version
              FROM quiz_submissions q JOIN sync_records r ON r.school_id=q.school_id AND r.entity_type='student' AND r.entity_id=q.student_id
+             LEFT JOIN quiz_attempts a ON a.school_id=q.school_id AND a.quiz_id=q.quiz_id AND a.student_id=q.student_id
              WHERE q.school_id=$1 AND q.quiz_id=$2 ORDER BY q.submitted_at`,
             [s, quiz.id],
           )
@@ -565,9 +581,10 @@ export function createClassroomService(pool, { withSchool }) {
         );
         const quizzes = (
           await c.query(
-            `SELECT ${quizSelect},q.status AS "submissionStatus",q.submitted_at AS "submittedAt",
+            `SELECT ${quizSelect},q.status AS "submissionStatus",q.submitted_at AS "submittedAt",a.started_at AS "startedAt",
               CASE WHEN z.results_released AND q.status='marked' THEN q.score::float END AS score
              FROM ${quizFrom} LEFT JOIN quiz_submissions q ON q.school_id=z.school_id AND q.quiz_id=z.id AND q.student_id=$3
+             LEFT JOIN quiz_attempts a ON a.school_id=z.school_id AND a.quiz_id=z.id AND a.student_id=$3
              WHERE z.school_id=$1 AND z.status<>'draft' AND (z.cohort_id=ANY($2::uuid[]) OR q.id IS NOT NULL)
              ORDER BY z.due_at NULLS LAST,z.created_at DESC LIMIT 200`,
             [s, ids, who.studentId],
@@ -598,9 +615,13 @@ export function createClassroomService(pool, { withSchool }) {
         );
         // Marks, feedback and correct answers show only once the tutor releases results.
         const reveal = Boolean(quiz.resultsReleased && sub?.status === "marked");
+        // A timed quiz's questions stay hidden until the student starts the clock.
+        const attempt = await quizAttempt(c, s, who, quiz);
+        const hidden = Boolean(quiz.timeLimitMinutes && !sub && !attempt);
         const { questions, ...rest } = quiz;
         return {
-          quiz: { ...rest, questions: studentQuestions(questions, reveal) },
+          quiz: { ...rest, questions: hidden ? [] : studentQuestions(questions, reveal) },
+          attempt,
           submission: sub
             ? {
                 answers: sub.answers,
@@ -614,12 +635,25 @@ export function createClassroomService(pool, { withSchool }) {
     },
     learningCommand(token, s, context, input) {
       return command(token, s, context, "student", input, async (c, who, action, body) => {
-        if (action !== "quiz.submit") fail(400, "INVALID_INPUT");
-        v.fields(body, ["quizId", "answers"]);
+        if (action !== "quiz.submit" && action !== "quiz.start") fail(400, "INVALID_INPUT");
+        v.fields(body, action === "quiz.start" ? ["quizId"] : ["quizId", "answers"]);
         const quiz = await studentQuiz(c, s, who, body.quizId, true);
-        if (!quiz.isOpen) fail(409, quiz.status === "closed" || (quiz.dueAt && new Date(quiz.dueAt) <= new Date()) ? "QUIZ_CLOSED" : "QUIZ_NOT_OPEN");
+        const attempt = await quizAttempt(c, s, who, quiz);
+        // Answers sent automatically as time runs out may arrive a little late; they still count.
+        const inTime = Boolean(attempt && quiz.status === "published" && Date.now() <= Date.parse(attempt.endsAt) + SUBMIT_GRACE_MS);
+        if (!quiz.isOpen && !inTime) fail(409, quiz.status === "closed" || (quiz.dueAt && new Date(quiz.dueAt) <= new Date()) ? "QUIZ_CLOSED" : "QUIZ_NOT_OPEN");
         if (await one(c, "SELECT 1 FROM quiz_submissions WHERE school_id=$1 AND quiz_id=$2 AND student_id=$3", [s, quiz.id, who.studentId]))
           fail(409, "QUIZ_ALREADY_SUBMITTED");
+        if (action === "quiz.start") {
+          if (!quiz.timeLimitMinutes) fail(400, "QUIZ_NOT_TIMED");
+          // Starting again keeps the first start, so reopening the quiz never resets the clock.
+          await c.query("INSERT INTO quiz_attempts(school_id,quiz_id,student_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING", [s, quiz.id, who.studentId]);
+          return { result: await quizAttempt(c, s, who, quiz), entityId: quiz.id };
+        }
+        if (quiz.timeLimitMinutes) {
+          if (!attempt) fail(409, "QUIZ_NOT_STARTED");
+          if (!inTime) fail(409, "QUIZ_TIME_UP");
+        }
         const answers = answersInput(quiz.questions, body.answers);
         const marks = autoMarks(quiz.questions, answers),
           done = fullyMarked(quiz.questions, marks),
