@@ -47,7 +47,8 @@
     "test:appearance": "node --test integration/appearance.test.js",
     "test:applications": "node --test integration/applications.test.js",
     "test:ui:applications": "node scripts/test-applications.mjs",
-    "test:ui:appearance": "node scripts/test-appearance.mjs"
+    "test:ui:appearance": "node scripts/test-appearance.mjs",
+    "files:move": "node --env-file-if-exists=.env scripts/move-documents.mjs"
   },
   "dependencies": {
     "nodemailer": "10.6.2",

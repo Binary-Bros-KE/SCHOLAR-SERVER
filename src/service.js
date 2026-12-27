@@ -77,7 +77,7 @@ async function session(client, accessToken) {
 
 export function createService(
   pool,
-  { offlineSigner, securityKey = randomBytes(32), production = false } = {},
+  { offlineSigner, securityKey = randomBytes(32), production = false, files = null } = {},
 ) {
   const deliver = accountDelivery(securityKey);
   const applicationMailer = createApplicationMailer(pool, { securityKey, production });
@@ -145,7 +145,7 @@ export function createService(
     ...createGraduationService(pool, { withSchool }),
     ...createInsightService(pool, { withSchool }),
     ...createNotificationService(pool, { withSchool }),
-    ...createStudentDocumentService(pool, { withSchool }),
+    ...createStudentDocumentService(pool, { withSchool, files }),
     ...createPaymentMethodService(pool, { withSchool }),
     ...createTransactionService(pool, { withSchool }),
     ...createInstitutionService(pool, { withSchool }),

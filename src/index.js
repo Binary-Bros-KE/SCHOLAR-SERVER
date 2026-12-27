@@ -1,4 +1,5 @@
 import { createApp } from "./app.js";
+import { fileStore } from "./file-store.js";
 import { createPool, migrate } from "./database.js";
 import { createService } from "./service.js";
 import { loadOfflineSigner } from "./offline-signer.js";
@@ -41,6 +42,7 @@ const service = pool
         { production: config.production },
       ),
       production: config.production,
+      files: fileStore(),
     })
     : undefined;
 const server = createApp({

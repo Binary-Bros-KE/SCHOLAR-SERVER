@@ -17,7 +17,8 @@ const SIGNATURES = {
 };
 const listSelect = `d.id,d.kind,d.name,d.content_type AS "contentType",d.size_bytes AS "sizeBytes",d.created_at AS "createdAt",NULLIF(u.name,'') AS "uploadedBy"`;
 
-export function createStudentDocumentService(pool, { withSchool }) {
+// `files` is the bucket from file-store.js, or null to keep the bytes in the database.
+export function createStudentDocumentService(pool, { withSchool, files = null }) {
   const one = async (c, sql, args) => (await c.query(sql, args)).rows[0];
   const within = (token, s, context, work) =>
     withSchool(
@@ -54,9 +55,14 @@ export function createStudentDocumentService(pool, { withSchool }) {
     studentDocumentFile(token, s, context, id) {
       id = v.uuid(id);
       return within(token, s, context, async (c) => {
-        const d = await one(c, "SELECT name,content_type,data FROM student_documents WHERE school_id=$1 AND id=$2 AND deleted_at IS NULL", [s, id]);
+        const d = await one(c, "SELECT name,content_type,data,storage_key FROM student_documents WHERE school_id=$1 AND id=$2 AND deleted_at IS NULL", [s, id]);
         if (!d) fail(404, "DOCUMENT_NOT_FOUND");
-        return { name: d.name, contentType: d.content_type, data: d.data };
+        let data = d.data;
+        if (!data) {
+          if (!files) fail(503, "FILE_STORAGE_UNAVAILABLE");
+          data = await files.get(d.storage_key).catch(() => fail(503, "FILE_STORAGE_UNAVAILABLE"));
+        }
+        return { name: d.name, contentType: d.content_type, data };
       });
     },
     studentDocumentCommand(token, s, context, input) {
@@ -77,9 +83,12 @@ export function createStudentDocumentService(pool, { withSchool }) {
           if (!SIGNATURES[body.contentType](data)) fail(400, "DOCUMENT_INVALID_FILE");
           await student(c, s, studentId);
           const id = randomUUID();
+          // In a bucket the object is named by institution and document, never by the student's name.
+          const key = files ? `schools/${s}/student-documents/${id}` : null;
+          if (files) await files.put(key, data, body.contentType).catch(() => fail(503, "FILE_STORAGE_UNAVAILABLE"));
           await c.query(
-            "INSERT INTO student_documents(school_id,id,student_id,kind,name,content_type,size_bytes,data,uploaded_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)",
-            [s, id, studentId, body.kind, name, body.contentType, data.length, data, actor],
+            "INSERT INTO student_documents(school_id,id,student_id,kind,name,content_type,size_bytes,data,storage_key,uploaded_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
+            [s, id, studentId, body.kind, name, body.contentType, data.length, files ? null : data, key, actor],
           );
           await c.query("INSERT INTO audit_events(school_id,actor_id,event,entity_id,details) VALUES($1,$2,'student.document_uploaded',$3,$4)", [
             s,
