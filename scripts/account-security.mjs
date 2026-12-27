@@ -1,3 +1,4 @@
+import { readSecret } from "../src/config.js";
 import { createInterface } from "node:readline/promises";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -5,7 +6,7 @@ import { createPool, migrate } from "../src/database.js";
 import { resetOperatorMfa } from "../src/account-security.js";
 import { loadAccountKey, unseal } from "../src/account-crypto.js";
 if (existsSync(".env")) process.loadEnvFile(".env");
-const pool = createPool(process.env.DATABASE_URL);
+const pool = createPool(readSecret("DATABASE_URL"));
 try {
   await migrate(pool);
   if (process.argv.includes("--reset-mfa")) {

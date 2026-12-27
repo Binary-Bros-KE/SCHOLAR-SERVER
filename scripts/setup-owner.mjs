@@ -1,10 +1,11 @@
+import { readSecret } from "../src/config.js";
 import { createInterface } from "node:readline/promises";
 import { stdin, stdout } from "node:process";
 import { existsSync } from "node:fs";
 import { createPool, migrate } from "../src/database.js";
 import { createService } from "../src/service.js";
 if (existsSync(".env")) process.loadEnvFile(".env");
-if (!process.env.DATABASE_URL)
+if (!readSecret("DATABASE_URL"))
   throw new Error("Start npm run dev:db or configure .env first.");
 const rl = createInterface({ input: stdin, output: stdout });
 let pool;
@@ -43,7 +44,7 @@ try {
     };
     stdin.on("data", read);
   });
-  pool = createPool(process.env.DATABASE_URL);
+  pool = createPool(readSecret("DATABASE_URL"));
   await migrate(pool);
   const result = await createService(pool).provision({
     schoolName,
