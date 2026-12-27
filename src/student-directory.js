@@ -15,7 +15,7 @@ const isAlumnus = (r) => `EXISTS(SELECT 1 FROM graduations g WHERE g.school_id=$
 const studentLogin = async (c, s, studentId) =>
   (
     await c.query(
-      `SELECT u.id,u.email,
+      `SELECT u.id,u.email,u.photo,
          EXISTS(SELECT 1 FROM workspace_assignments o WHERE o.school_id=w.school_id AND o.user_id=u.id AND o.workspace<>'student') AS staff
        FROM workspace_assignments w JOIN users u ON u.id=w.user_id AND u.school_id=w.school_id
        WHERE w.school_id=$1 AND w.workspace='student' AND $2=ANY(w.scope_ids) ORDER BY u.email LIMIT 1`,
@@ -50,7 +50,9 @@ export function createStudentDirectoryService(pool, { withSchool }) {
       return within(token, s, context, async (c) => {
         const rows = (
           await c.query(
-            `SELECT r.entity_id AS id,r.payload,a.payload AS admission,a.created_at AS admitted_at
+            `SELECT r.entity_id AS id,r.payload,a.payload AS admission,a.created_at AS admitted_at,
+               EXISTS(SELECT 1 FROM workspace_assignments w JOIN users u ON u.id=w.user_id AND u.school_id=w.school_id
+                 WHERE w.school_id=r.school_id AND w.workspace='student' AND r.entity_id=ANY(w.scope_ids) AND u.photo IS NOT NULL) AS photo
              FROM sync_records r
              LEFT JOIN LATERAL (SELECT payload,created_at FROM student_admissions sa WHERE sa.school_id=r.school_id AND sa.student_id=r.entity_id ORDER BY created_at DESC LIMIT 1) a ON true
              WHERE r.school_id=$1 AND r.entity_type='student' AND NOT r.deleted AND NOT (${isAlumnus("r")})
@@ -121,7 +123,19 @@ export function createStudentDirectoryService(pool, { withSchool }) {
           application: application ?? null,
           payments,
           login: login && { email: login.email, canReset: !login.staff },
+          // The photo the student set in their own Settings, if any.
+          photo: login?.photo ?? null,
         };
+      });
+    },
+    // A student's own profile photo, for the small picture beside their name in the list.
+    adminStudentPhoto(token, s, context, id) {
+      id = v.uuid(id);
+      return within(token, s, context, async (c) => {
+        const photo = (await studentLogin(c, s, id))?.photo;
+        const match = /^data:(image\/(?:jpeg|png|webp));base64,(.+)$/.exec(photo ?? "");
+        if (!match) fail(404, "NOT_FOUND");
+        return { contentType: match[1], data: Buffer.from(match[2], "base64") };
       });
     },
     // An administrator sets a new password for a student who can't reset it by email (no access

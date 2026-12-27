@@ -592,6 +592,16 @@ export function createWebRoutes({
       send(200, await service.adminStudentPassword(token, schoolId, context, await readBody(request, 4096)));
       return true;
     }
+    if (method === "GET" && path === "/web/student-directory/photo") {
+      const photo = await service.adminStudentPhoto(token, schoolId, context, url.searchParams.get("id"));
+      response.setHeader("Content-Type", photo.contentType);
+      response.setHeader("Content-Length", photo.data.length);
+      response.setHeader("Cache-Control", "private, max-age=300");
+      response.setHeader("Cross-Origin-Resource-Policy", "same-site");
+      response.writeHead(200);
+      response.end(photo.data);
+      return true;
+    }
     if (method === "GET" && path === "/web/student-directory/detail") {
       send(
         200,

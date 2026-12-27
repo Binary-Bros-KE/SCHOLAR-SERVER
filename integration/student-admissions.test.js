@@ -255,6 +255,33 @@ test(
       assert.equal((await signIn("New quiz password")).status, 200);
       const audit = (await pool.query("SELECT details FROM audit_events WHERE school_id=$1 AND event='student.password_reset'", [a.schoolId])).rows;
       assert.deepEqual(audit, [{ details: { email: "amina@example.com" } }]);
+
+      // A photo the student sets in their own Settings shows in the administrators' student list.
+      const again = await signIn("New quiz password");
+      const studentCookie = again.headers.get("set-cookie").split(";")[0];
+      const studentCsrf = (await (await fetch(base + "/web/session", { headers: { Cookie: studentCookie } })).json()).csrfToken;
+      const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4]).toString("base64");
+      const set = await fetch(base + "/web/profile/commands?" + new URLSearchParams({ schoolId: a.schoolId, legacy: "false", workspace: "student" }), {
+        method: "POST",
+        headers: { Origin: origin, Cookie: studentCookie, "Content-Type": "application/json", "X-Scholar-CSRF": studentCsrf },
+        body: JSON.stringify({ action: "photo.update", input: { photo: "data:image/jpeg;base64," + jpeg } }),
+      });
+      assert.equal(set.status, 200, await set.clone().text());
+      const adminQuery = { schoolId: a.schoolId, legacy: "true", workspace: "admin" };
+      const list = await ok(await fetch(base + "/web/student-directory?" + new URLSearchParams(adminQuery), { headers: { Origin: origin, Cookie: owner.cookie } }));
+      assert.equal(list.rows.find((r) => r.id === admitted.studentId).photo, true);
+      const withPhoto = await ok(
+        await fetch(base + "/web/student-directory/detail?" + new URLSearchParams({ ...adminQuery, id: admitted.studentId }), { headers: { Origin: origin, Cookie: owner.cookie } }),
+      );
+      assert.equal(withPhoto.photo, "data:image/jpeg;base64," + jpeg);
+      const image = await fetch(base + "/web/student-directory/photo?" + new URLSearchParams({ ...adminQuery, id: admitted.studentId }), { headers: { Cookie: owner.cookie } });
+      assert.equal(image.status, 200);
+      assert.equal(image.headers.get("content-type"), "image/jpeg");
+      assert.deepEqual(Buffer.from(await image.arrayBuffer()), Buffer.from(jpeg, "base64"));
+      const foreign = await fetch(base + "/web/student-directory/photo?" + new URLSearchParams({ schoolId: b.schoolId, legacy: "true", workspace: "admin", id: admitted.studentId }), {
+        headers: { Cookie: other.cookie },
+      });
+      assert.equal(foreign.status, 404, "another school cannot read the photo");
     });
 
     await t.test("invalid or conflicting admissions are refused without side effects", async () => {
