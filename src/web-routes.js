@@ -25,11 +25,14 @@ export function createWebRoutes({
 }) {
   const platform = surface === "platform";
   const baseCookie = platform ? "scholar_platform" : "scholar_web";
-  const cookieName = secureCookies ? "__Host-" + baseCookie : baseCookie;
+  // Each school address keeps its own sign-in: an account belongs to one school, and every
+  // school's pages call the same API host, so one shared cookie would carry one school's login
+  // onto another school's address. The generic app address and the operator console keep theirs.
+  const cookieNameFor = (tenant) => (secureCookies ? "__Host-" : "") + baseCookie + (tenant ? "_" + tenant.slug : "");
   // School sign-ins keep their cookie when the app or browser closes (it lasts as long as the
   // session); the operator console's cookie ends with the browser.
-  const cookie = (value, clear = false) =>
-    `${cookieName}=${value}; Path=/; HttpOnly; SameSite=Strict${secureCookies ? "; Secure" : ""}${
+  const cookieFor = (tenant) => (value, clear = false) =>
+    `${cookieNameFor(tenant)}=${value}; Path=/; HttpOnly; SameSite=Strict${secureCookies ? "; Secure" : ""}${
       clear ? "; Max-Age=0" : platform ? "" : `; Max-Age=${SESSION_HOURS * 3600}`
     }`;
   return async (request, response, url, send) => {
@@ -101,6 +104,8 @@ export function createWebRoutes({
     )
       fail(403, "TENANT_CONTEXT_MISMATCH");
     if (!platform && path.startsWith("/web/mfa/")) fail(404, "NOT_FOUND");
+    const cookieName = cookieNameFor(tenant),
+      cookie = cookieFor(tenant);
     const matches = String(request.headers.cookie ?? "")
       .split(";")
       .map((x) => x.trim().split("="))

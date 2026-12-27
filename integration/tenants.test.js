@@ -222,9 +222,37 @@ test(
     const secondSession = await ok(
       await api("/web/session", null, owner, secondOrigin),
     );
-    // The second school was created without a contact password: its owner is only its own setup
-    // login, so the first school's contact account sees nothing there.
-    assert.equal(secondSession.choices.length, 0);
+    // Each school address keeps its own sign-in, so the first school's login does not carry over
+    // to the second school's address: there it is simply signed out, and that school's own
+    // sign-in page shows (not "No access yet").
+    assert.equal(secondSession.authenticated, false);
+    assert.equal(secondSession.choices, undefined);
+    // Someone who looks after both schools stays signed in to each at once, in separate tabs.
+    const setupOn = async (o) => {
+      const r = await fetch(base + "/web/auth/login", {
+        method: "POST",
+        headers: { Origin: o, "Content-Type": "application/json" },
+        body: JSON.stringify({ email: "systeminit@gmail.com", password: "000000" }),
+      });
+      assert.equal(r.status, 200, await r.clone().text());
+      return r.headers.get("set-cookie").split(";")[0];
+    };
+    const first = await setupOn(localOrigin),
+      second = await setupOn(secondOrigin);
+    assert.match(first, /^scholar_web_arobisca=/);
+    assert.match(second, /^scholar_web_second-school=/);
+    const both = [first, second].join("; ");
+    for (const [o, id] of [
+      [localOrigin, body.id],
+      [secondOrigin, otherBody.id],
+    ]) {
+      const s = await ok(await fetch(base + "/web/session", { headers: { Origin: o, Cookie: both } }));
+      assert.deepEqual(
+        s.choices.map((c) => c.schoolId),
+        [id],
+        "each address uses its own school's sign-in",
+      );
+    }
     assert.equal(
       (
         await api(
