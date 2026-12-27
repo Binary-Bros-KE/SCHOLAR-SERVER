@@ -224,6 +224,16 @@ ${school.name}`,
   return {
     deliverDue,
     deliverRecovery,
+    // Sends one message right away (staff messaging) and reports the outcome instead of queueing.
+    async sendNow(schoolId, message) {
+      try {
+        const { settings, sealed } = await loadAdmissionSettings(pool, schoolId);
+        await send(schoolId, settings, sealed, message);
+        return { ok: true };
+      } catch (error) {
+        return { ok: false, unconfigured: error?.code === "MAIL_NOT_CONFIGURED", error: brief(error) };
+      }
+    },
     // Waits for any delivery in progress, then sends whatever is due (used by tests and tooling).
     async flush() {
       await new Promise((resolve) => setImmediate(resolve));

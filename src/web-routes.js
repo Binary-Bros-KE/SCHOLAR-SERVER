@@ -1,4 +1,5 @@
 import { timingSafeEqual } from "node:crypto";
+import { receiptPdf } from "./receipt-pdf.js";
 import { fail } from "./errors.js";
 import { operatorPassword } from "./validation.js";
 import { webContext } from "./web-context.js";
@@ -160,6 +161,28 @@ export function createWebRoutes({
       if (tenant && tenant.slug !== slug) fail(403, "TENANT_CONTEXT_MISMATCH");
       limitAuth(request);
       send(200, await service.verifyCertificate(slug, url.searchParams.get("number")));
+      return true;
+    }
+    // A fee receipt shared by link: the page reads it as JSON, the PDF opens or downloads.
+    if (!platform && method === "GET" && (path === "/web/public/receipts" || path === "/web/public/receipts/pdf")) {
+      limitAuth(request);
+      const receipt = await service.publicReceipt(url.searchParams.get("token"), tenant?.id ?? null);
+      if (path === "/web/public/receipts") {
+        send(200, receipt);
+        return true;
+      }
+      const pdf = receiptPdf(receipt);
+      // The browser's own PDF viewer needs more than the API's default policy allows.
+      response.setHeader("Content-Security-Policy", "frame-ancestors 'none'");
+      response.setHeader("Content-Type", "application/pdf");
+      response.setHeader("Content-Length", pdf.length);
+      response.setHeader(
+        "Content-Disposition",
+        `${url.searchParams.get("download") === "1" ? "attachment" : "inline"}; filename="receipt-${receipt.receipt.number.replace(/[^A-Za-z0-9-]/g, "")}.pdf"`,
+      );
+      response.setHeader("Cache-Control", "no-store");
+      response.writeHead(200);
+      response.end(pdf);
       return true;
     }
     if (
@@ -795,6 +818,20 @@ export function createWebRoutes({
           await readBody(request, 65536),
         ),
       );
+      return true;
+    }
+    if (method === "GET" && path === "/web/messages/context") {
+      send(
+        200,
+        await service.messageContext(token, schoolId, context, {
+          type: url.searchParams.get("type"),
+          id: url.searchParams.get("id"),
+        }),
+      );
+      return true;
+    }
+    if (method === "POST" && path === "/web/messages/commands") {
+      send(200, await service.messageCommand(token, schoolId, context, await readBody(request, 65536)));
       return true;
     }
     if (method === "GET" && path === "/web/students") {

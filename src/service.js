@@ -11,6 +11,7 @@ import { createClassroomService } from "./classroom.js";
 import { createProfileService } from "./profile.js";
 import { createFeeService } from "./fees.js";
 import { createGraduationService } from "./graduations.js";
+import { createMessageService } from "./messages.js";
 import { createInsightService } from "./insights.js";
 import { createNotificationService } from "./notifications.js";
 import { createPushSender } from "./push.js";
@@ -146,6 +147,7 @@ export function createService(
     ...createProfileService(pool, { withSchool }),
     ...createFeeService(pool, { withSchool }),
     ...createGraduationService(pool, { withSchool }),
+    ...createMessageService(pool, { withSchool, mailer: applicationMailer }),
     ...createInsightService(pool, { withSchool }),
     ...createNotificationService(pool, { withSchool, pushPublicKey: push?.publicKey ?? null }),
     pushSender,

@@ -546,7 +546,10 @@ test(
           .getByRole("button", { name: "Applications", exact: true })
           .click();
         await expect(
-          page.getByRole("cell", { name: "Brian Otieno" }),
+          page.getByRole("cell", { name: "Brian Otieno" }).first(),
+        ).toBeVisible();
+        await expect(
+          page.getByRole("button", { name: "Message Brian Otieno" }),
         ).toBeVisible();
         await page
           .getByRole("button", { name: "Open", exact: true })
