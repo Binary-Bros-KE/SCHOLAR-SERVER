@@ -39,6 +39,7 @@ export function tenantRequestOrigin(
       candidate = new URL(request.headers.referer).origin;
     } catch {}
   }
+  const fromHost = !candidate;
   if (!candidate) {
     try {
       candidate = new URL(
@@ -68,6 +69,9 @@ export function tenantRequestOrigin(
     try {
       tenantSlug(slug);
     } catch {
+      // Only the API's own Host (e.g. api.<domain>, a reserved name) with no Origin or Referer:
+      // a direct read, such as Android fetching an app manifest, so no tenant applies.
+      if (fromHost) return { origin, slug: null };
       fail(403, "ORIGIN_FORBIDDEN");
     }
     return { origin: parsed.origin, slug };

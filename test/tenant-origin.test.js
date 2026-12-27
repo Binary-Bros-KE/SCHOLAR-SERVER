@@ -45,6 +45,11 @@ test("tenant hosts are single-label, reserved-name checked and constrained to ap
     "http://arobisca.localhost:9999",
   ])
     assert.throws(() => get({ origin: bad }));
+  // A bare request to the API's own host (Android fetching an app manifest) has no tenant;
+  // the same name sent as an Origin is still refused.
+  assert.equal(get({ host: "api.scholarmanagement.app" }, true).slug, null);
+  assert.throws(() => get({ origin: "https://api.scholarmanagement.app" }, true));
+  assert.throws(() => get({ host: "api.scholarmanagement.app", referer: "https://api.scholarmanagement.app/x" }, true));
   for (const slug of [
     "dashboard",
     "admin",
