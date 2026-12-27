@@ -155,6 +155,56 @@ export function createWebRoutes({
       response.end(image.data);
       return true;
     }
+    // The installed app of a branded school: its manifest and square icons, at public URLs that
+    // Android fetches (without an Origin) to build a real installed app.
+    if (!platform && method === "GET" && (path === "/web/public/manifest" || path === "/web/public/app-icon")) {
+      const school = url.searchParams.get("school");
+      if (tenant && tenant.id !== school) fail(403, "TENANT_CONTEXT_MISMATCH");
+      response.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+      if (path === "/web/public/app-icon") {
+        const icon = await service.publicAppIcon(school, Number(url.searchParams.get("size")));
+        response.setHeader("Content-Type", "image/png");
+        response.setHeader("Content-Length", icon.data.length);
+        response.setHeader(
+          "Cache-Control",
+          url.searchParams.get("v") === String(icon.version) ? "public, max-age=31536000, immutable" : "no-cache",
+        );
+        response.writeHead(200);
+        response.end(icon.data);
+        return true;
+      }
+      const m = await service.publicAppManifest(school);
+      const configured = new URL(origin);
+      const app = secureCookies
+        ? `https://${m.slug}.${tenantBaseDomain}`
+        : `${configured.protocol}//${m.slug}.localhost${configured.port ? ":" + configured.port : ""}`;
+      const api = `${secureCookies ? "https" : "http"}://${request.headers.host}`;
+      const icon = (size) => `${api}/web/public/app-icon?${new URLSearchParams({ school, size: String(size), v: String(m.version) })}`;
+      const body = JSON.stringify({
+        id: app + "/",
+        name: m.name,
+        short_name: m.shortName.slice(0, 30),
+        description: `${m.name}, on School Desk.`,
+        start_url: app + "/",
+        scope: app + "/",
+        display: "standalone",
+        background_color: "#ffffff",
+        theme_color: "#ffffff",
+        icons: m.branded
+          ? [
+              { src: icon(192), sizes: "192x192", type: "image/png", purpose: "any" },
+              { src: icon(512), sizes: "512x512", type: "image/png", purpose: "any" },
+              { src: icon(512), sizes: "512x512", type: "image/png", purpose: "maskable" },
+            ]
+          : [192, 512].map((n) => ({ src: `${app}/icon-${n}.png`, sizes: `${n}x${n}`, type: "image/png", purpose: "any" })),
+      });
+      response.setHeader("Content-Type", "application/manifest+json; charset=utf-8");
+      response.setHeader("Content-Length", Buffer.byteLength(body));
+      response.setHeader("Cache-Control", "public, max-age=300");
+      response.writeHead(200);
+      response.end(body);
+      return true;
+    }
     // Anyone can check a certificate number, e.g. an employer reading a CV.
     if (!platform && method === "GET" && path === "/web/public/certificates") {
       const slug = url.searchParams.get("slug");
