@@ -184,14 +184,24 @@ export function createAccountSecurity(pool, { session, securityKey, deliver }) {
         fail(result.error === "MFA_LOCKED" ? 429 : 400, result.error);
       return result;
     },
-    async requestAccountRecovery(input) {
+    // Scoped like sign-in: the school whose address it came from, operators on the control panel,
+    // otherwise only an email that belongs to a single school account.
+    async requestAccountRecovery(input, scope = {}) {
       v.fields(input, ["email"]);
       const email = v.email(input.email);
       await transaction(pool, async (c) => {
-        const user = await one(c, "SELECT id FROM users WHERE email=$1", [
-          email,
-        ]);
-        if (!user) return;
+        const found = (
+          await c.query(
+            scope.platform
+              ? "SELECT id FROM users WHERE email=$1 AND school_id IS NULL"
+              : scope.schoolId
+                ? "SELECT id FROM users WHERE email=$1 AND school_id=$2"
+                : "SELECT id FROM users WHERE email=$1 AND school_id IS NOT NULL LIMIT 2",
+            scope.schoolId && !scope.platform ? [email, scope.schoolId] : [email],
+          )
+        ).rows;
+        if (found.length !== 1) return;
+        const user = found[0];
         await c.query(
           "SELECT pg_advisory_xact_lock(hashtextextended($1,815))",
           [user.id],
@@ -236,7 +246,7 @@ export async function resetOperatorMfa(pool, { email, reason }) {
   return transaction(pool, async (c) => {
     const u = await one(
       c,
-      "SELECT u.id FROM users u JOIN platform_operators p ON p.user_id=u.id WHERE u.email=$1 AND p.active FOR SHARE OF p",
+      "SELECT u.id FROM users u JOIN platform_operators p ON p.user_id=u.id WHERE u.email=$1 AND u.school_id IS NULL AND p.active FOR SHARE OF p",
       [email],
     );
     if (!u) fail(404, "NOT_FOUND");

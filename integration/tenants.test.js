@@ -148,9 +148,9 @@ test(
       (await pool.query("SELECT to_regclass('platform_onboardings') AS t")).rows[0].t,
       null,
     );
-    // Both schools are owned by the one shared setup login, with super admin rights.
+    // Each school is owned by its own setup login (same email, separate accounts), as super admin.
     const setupOwners = await pool.query(
-      "SELECT m.school_id FROM memberships m JOIN users u ON u.id=m.user_id JOIN workspace_assignments w ON w.school_id=m.school_id AND w.user_id=m.user_id AND w.workspace='admin' AND w.role='super_admin' WHERE m.role='owner' AND u.email='systeminit@gmail.com'",
+      "SELECT DISTINCT u.id FROM memberships m JOIN users u ON u.id=m.user_id JOIN workspace_assignments w ON w.school_id=m.school_id AND w.user_id=m.user_id AND w.workspace='admin' AND w.role='super_admin' WHERE m.role='owner' AND u.email='systeminit@gmail.com' AND u.school_id=m.school_id",
     );
     assert.equal(setupOwners.rowCount, 2);
     const setupLogin = await fetch(base + "/web/auth/login", {
@@ -222,8 +222,9 @@ test(
     const secondSession = await ok(
       await api("/web/session", null, owner, secondOrigin),
     );
-    assert.equal(secondSession.choices.length, 1);
-    assert.equal(secondSession.choices[0].schoolId, otherBody.id);
+    // The second school was created without a contact password: its owner is only its own setup
+    // login, so the first school's contact account sees nothing there.
+    assert.equal(secondSession.choices.length, 0);
     assert.equal(
       (
         await api(
@@ -448,7 +449,7 @@ test(
         await dialog.getByLabel("Owner name").fill("Nova Owner");
         await dialog.getByLabel("Contact email").fill("nova@tenants.test");
         await dialog.getByLabel("Plan", { exact: false }).selectOption(planId);
-        await dialog.getByLabel("Initial owner password").fill(password);
+        await dialog.getByLabel("Contact login password (optional)").fill(password);
         await mkdir(resolve("dist/ui-review"), { recursive: true });
         await page.screenshot({
           path: resolve("dist/ui-review/tenants-create.png"),
@@ -498,7 +499,7 @@ test(
         await tenantPage.goto(`http://nova.localhost:${webPort}`);
         await expect(
           tenantPage.getByRole("heading", {
-            name: "NOVA TECHNICAL COLLEGE",
+            name: "Login to NOVA TECHNICAL COLLEGE",
             exact: true,
           }),
         ).toBeVisible();

@@ -12,6 +12,7 @@ import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import { mkdir, copyFile } from "node:fs/promises";
 import { members } from "./member-fixture.js";
+import { legacyOwner } from "./legacy-fixture.js";
 
 test(
   "tertiary academic structure, publication and legacy compatibility",
@@ -24,15 +25,13 @@ test(
         offlineSigner: createOfflineSigner(),
       }),
       password = "Scholar Academics Test Password!";
-    const school = await service.provision({
+    const school = await legacyOwner(pool, {
       schoolName: "Tertiary Institute",
       email: "owner@academic.test",
       name: "Owner",
       password,
     });
-    const token = (
-      await service.login({ email: "owner@academic.test", password })
-    ).accessToken;
+    const token = school.accessToken;
     const ids = Object.fromEntries(
       [
         "campus",

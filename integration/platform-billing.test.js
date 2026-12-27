@@ -312,11 +312,18 @@ test(
           409,
         );
         assert.equal((await redeem(other, first.licenceKey)).status, 403);
+        // A viewer of institution A (an account of A, as every account belongs to one institution).
+        const viewerId = randomUUID();
+        await pool.query(
+          "INSERT INTO users(id,email,name,password_hash,school_id) VALUES($1,'billing-viewer@fixture.test','Viewer',(SELECT password_hash FROM users WHERE id=$2),$3)",
+          [viewerId, b.ownerId, a.schoolId],
+        );
         await pool.query(
           "INSERT INTO memberships(school_id,user_id,role,legacy_access) VALUES($1,$2,'viewer',false)",
-          [a.schoolId, b.ownerId],
+          [a.schoolId, viewerId],
         );
-        assert.equal((await redeem(other, first.licenceKey)).status, 403);
+        const viewer = await login("billing-viewer@fixture.test");
+        assert.equal((await redeem(viewer, first.licenceKey)).status, 403);
         const issued = await ok(
           await command("licence.issue", randomUUID(), {
             invoiceId,

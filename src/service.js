@@ -280,26 +280,16 @@ export function createService(
       const name = validate.text(input.name, 100);
       const password = validate.password(input.password);
       return transaction(pool, async (client) => {
-        let user = (
-          await client.query(
-            "SELECT id, password_hash FROM users WHERE email = $1 FOR UPDATE",
-            [email],
-          )
-        ).rows[0];
-        if (user) {
-          if (!(await verifyPassword(password, user.password_hash)))
-            fail(401, "INVALID_CREDENTIALS");
-        } else {
-          user = { id: randomUUID() };
-          await client.query(
-            "INSERT INTO users(id, email, name, password_hash) VALUES ($1, $2, $3, $4)",
-            [user.id, email, name, await hashPassword(password)],
-          );
-        }
+        // The owner is a new account of this institution, even if the email is used elsewhere.
+        const user = { id: randomUUID() };
         await client.query("INSERT INTO schools(id, name) VALUES ($1, $2)", [
           schoolId,
           schoolName,
         ]);
+        await client.query(
+          "INSERT INTO users(id, email, name, password_hash, school_id) VALUES ($1, $2, $3, $4, $5)",
+          [user.id, email, name, await hashPassword(password), schoolId],
+        );
         await seedSchoolSync(client, schoolId, schoolName);
         await client.query(
           "INSERT INTO memberships(school_id, user_id, role) VALUES ($1, $2, 'owner')",
@@ -310,18 +300,33 @@ export function createService(
       });
     },
 
-    async login(input) {
-      validate.fields(input, ["email", "password"]);
+    // Accounts belong to one institution: on a school's address only that school's account with
+    // this email is tried, on the control panel only operators. Elsewhere (app., the API) the
+    // email and password must match exactly one school account, unless the client names its school.
+    async login(input, scope = {}) {
+      validate.fields(input, ["email", "password", "schoolId"], ["email", "password"]);
       const email = validate.email(input.email);
       const password = validate.password(input.password);
-      const user = (
+      if (!scope.platform && !scope.schoolId && input.schoolId !== undefined)
+        scope = { schoolId: validate.uuid(input.schoolId) };
+      const candidates = (
         await pool.query(
-          "SELECT id, password_hash FROM users WHERE email = $1",
-          [email],
+          scope.platform
+            ? "SELECT id, password_hash FROM users WHERE email = $1 AND school_id IS NULL"
+            : scope.schoolId
+              ? "SELECT id, password_hash FROM users WHERE email = $1 AND school_id = $2"
+              : "SELECT id, password_hash FROM users WHERE email = $1 AND school_id IS NOT NULL ORDER BY id LIMIT 10",
+          scope.schoolId && !scope.platform ? [email, scope.schoolId] : [email],
         )
-      ).rows[0];
-      const valid = await verifyPassword(password, user?.password_hash);
-      if (!user || !valid) fail(401, "INVALID_CREDENTIALS");
+      ).rows;
+      const matches = [];
+      for (const candidate of candidates)
+        if (await verifyPassword(password, candidate.password_hash))
+          matches.push(candidate);
+      if (!candidates.length) await verifyPassword(password, undefined);
+      if (!matches.length) fail(401, "INVALID_CREDENTIALS");
+      if (matches.length > 1) fail(409, "SCHOOL_ADDRESS_REQUIRED");
+      const user = matches[0];
       const accessToken = issueToken();
       const result = await pool.query(
         `INSERT INTO sessions(token_hash, user_id, expires_at)

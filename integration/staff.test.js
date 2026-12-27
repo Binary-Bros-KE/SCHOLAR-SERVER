@@ -103,7 +103,7 @@ test("staff: department CRUD, employees with optional sign-in, terminate, reinst
   await t.test("can access system creates a login with the chosen role", async () => {
     await refused(await command("employee.create", employee({ canAccess: true, roleId: roleOf("registrar"), password: "1234" })), 400, "STAFF_PASSWORD_TOO_SHORT");
     await refused(await command("employee.create", employee({ canAccess: true, roleId: roleOf("registrar"), password: "long enough password", email: null })), 400, "STAFF_EMAIL_REQUIRED");
-    await refused(await command("employee.create", employee({ canAccess: true, roleId: roleOf("registrar"), password: "long enough password", email: "b@staff.test" })), 409, "STAFF_EMAIL_IN_USE");
+    await refused(await command("employee.create", employee({ canAccess: true, roleId: roleOf("registrar"), password: "long enough password", email: "a@staff.test" })), 409, "STAFF_EMAIL_IN_USE");
     faith = await ok(await command("employee.create", employee({ canAccess: true, roleId: roleOf("registrar"), password: "faith initial password" })));
     assert.equal(faith.canAccess, true);
     assert.equal(faith.role, "registrar");

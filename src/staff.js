@@ -159,9 +159,9 @@ export function createStaffService(pool, { withSchool }) {
     return { roleId: input.roleId, password };
   }
   async function createLogin(c, s, email, name, password) {
-    if ((await c.query("SELECT 1 FROM users WHERE email=$1", [email])).rowCount) fail(409, "STAFF_EMAIL_IN_USE");
+    if ((await c.query("SELECT 1 FROM users WHERE email=$1 AND school_id=$2", [email, s])).rowCount) fail(409, "STAFF_EMAIL_IN_USE");
     const userId = randomUUID();
-    await c.query("INSERT INTO users(id,email,name,password_hash) VALUES($1,$2,$3,$4)", [userId, email, name, await hashPassword(password)]);
+    await c.query("INSERT INTO users(id,email,name,password_hash,school_id) VALUES($1,$2,$3,$4,$5)", [userId, email, name, await hashPassword(password), s]);
     await c.query("INSERT INTO memberships(school_id,user_id,role,legacy_access) VALUES($1,$2,'staff',false)", [s, userId]);
     return userId;
   }
@@ -351,7 +351,7 @@ export function createStaffService(pool, { withSchool }) {
               const current = (await c.query("SELECT email FROM users WHERE id=$1", [userId])).rows[0];
               if (current.email !== d.email || login.password) await ownedLogin(c, s, userId);
               if (current.email !== d.email) {
-                if ((await c.query("SELECT 1 FROM users WHERE email=$1 AND id<>$2", [d.email, userId])).rowCount) fail(409, "STAFF_EMAIL_IN_USE");
+                if ((await c.query("SELECT 1 FROM users WHERE email=$1 AND school_id=$2 AND id<>$3", [d.email, s, userId])).rowCount) fail(409, "STAFF_EMAIL_IN_USE");
                 await c.query("UPDATE users SET email=$2 WHERE id=$1", [userId, d.email]);
               }
               await c.query("UPDATE users SET name=$2 WHERE id=$1", [userId, name]);

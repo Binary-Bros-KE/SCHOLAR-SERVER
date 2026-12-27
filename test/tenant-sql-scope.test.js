@@ -44,6 +44,9 @@ function tenantTables() {
     }
     for (const m of sql.matchAll(/ALTER TABLE ([a-z_]+) ADD COLUMN school_id/gi)) tables.add(m[1]);
   }
+  // Accounts belong to one institution, but are mostly read by the signed-in account's own id;
+  // lookups by email are checked separately below, and row-level security backs both.
+  tables.delete("users");
   return tables;
 }
 
@@ -101,6 +104,19 @@ test("tenant tables are discovered from migrations", () => {
   for (const t of ["sync_records", "finance_invoices", "audit_events", "completion_history", "memberships"])
     assert.ok(tables.has(t), t);
   assert.ok(!tables.has("users") && !tables.has("schools"));
+});
+
+test("every account lookup by email names its institution, or operators", () => {
+  const unscoped = [];
+  for (const file of readdirSync(src).filter((n) => n.endsWith(".js"))) {
+    const code = readFileSync(new URL(file, src), "utf8");
+    for (const { index, text } of literals(code)) {
+      const sql = text.replace(/\s+/g, " ").trim();
+      if (/\bFROM users\b[^;]*\bemail ?= ?\$/i.test(sql) && !/school_id/.test(sql))
+        unscoped.push(`${file}:${code.slice(0, index).split("\n").length} ${sql.slice(0, 120)}`);
+    }
+  }
+  assert.deepEqual(unscoped, [], "Scope the email lookup to school_id (or school_id IS NULL for operators)");
 });
 
 test("the scanner reads statements through comments and nested templates", () => {

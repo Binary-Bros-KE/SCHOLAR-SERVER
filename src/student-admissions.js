@@ -84,22 +84,23 @@ export async function admitStudent(c, s, actor, { courseId, cohortId = null, stu
     ],
   );
   // Every admitted student can sign in at once: email is the login, phone number the first password.
-  // An email that already has a login keeps its own password, so no new login is made for it.
+  // An email that already has a login in this institution keeps it, so no new login is made for it.
   let login = "created";
   if (
-    (await c.query("SELECT 1 FROM users WHERE email=$1", [details.email]))
+    (await c.query("SELECT 1 FROM users WHERE email=$1 AND school_id=$2", [details.email, s]))
       .rowCount
   )
     login = "email-in-use";
   else {
     const userId = randomUUID();
     await c.query(
-      "INSERT INTO users(id,email,name,password_hash) VALUES($1,$2,$3,$4)",
+      "INSERT INTO users(id,email,name,password_hash,school_id) VALUES($1,$2,$3,$4,$5)",
       [
         userId,
         details.email,
         `${student.firstName} ${student.lastName}`.trim(),
         await hashPassword(details.phone),
+        s,
       ],
     );
     await c.query(

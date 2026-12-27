@@ -166,9 +166,18 @@ test('Phase 3 foundation against real PostgreSQL', { timeout: 120_000 }, async (
     assert.equal((await api(`${schoolPath}/members/${beta.ownerId}`, { method: 'PATCH', token: adminToken, body: { active: false } })).status, 404);
   });
 
-  await t.test('one identity can belong to a second school with its existing password', async () => {
-    await addMember(beta.schoolId, 'staff@example.test', 'viewer');
-    assert.equal((await api('/v1/me', { token: staffToken })).body.schools.length, 2);
+  await t.test('the same email in a second school is a separate account with its own password', async () => {
+    const m = members(pool);
+    const other = await m.acceptInvitation({ ...(await m.invite(null, beta.schoolId, { email: 'staff@example.test', role: 'viewer' })), name: 'Beta staff', password: 'Beta Staff Long Password!' });
+    assert.notEqual(other.userId, staffId);
+    assert.equal((await api('/v1/me', { token: staffToken })).body.schools.length, 1);
+    const betaLogin = await api('/v1/auth/login', { method: 'POST', body: { email: 'staff@example.test', password: 'Beta Staff Long Password!' } });
+    assert.equal(betaLogin.status, 200);
+    assert.deepEqual((await api('/v1/me', { token: betaLogin.body.accessToken })).body.schools.map((s) => s.schoolId), [beta.schoolId]);
+    // With the same password in both schools the client must say which school it means.
+    await pool.query('UPDATE users SET password_hash = (SELECT password_hash FROM users WHERE id = $1) WHERE id = $2', [staffId, other.userId]);
+    assert.equal((await api('/v1/auth/login', { method: 'POST', body: { email: 'staff@example.test', password } })).body.error, 'SCHOOL_ADDRESS_REQUIRED');
+    assert.equal((await api('/v1/auth/login', { method: 'POST', body: { email: 'staff@example.test', password, schoolId: alpha.schoolId } })).status, 200);
   });
 
   await t.test('devices bind credentials to school and user and reject device-ID takeover', async () => {
@@ -180,7 +189,7 @@ test('Phase 3 foundation against real PostgreSQL', { timeout: 120_000 }, async (
     assert.equal((await api(`${schoolPath}/device`, { token: staffToken, headers })).status, 200);
     assert.equal((await api(`${schoolPath}/device`, { token: ownerToken, headers })).status, 401);
     assert.equal((await api(`${schoolPath}/devices`, { method: 'POST', token: ownerToken, body: { deviceId, name: 'Takeover' } })).status, 409);
-    assert.equal((await api(`/v1/schools/${beta.schoolId}/device`, { token: staffToken, headers })).status, 401);
+    assert.equal((await api(`/v1/schools/${beta.schoolId}/device`, { token: staffToken, headers })).status, 403);
     assert.equal((await api(`${schoolPath}/device`, { token: staffToken, headers: { ...headers, 'X-Scholar-Device-Token': randomBytes(32).toString('base64url') } })).status, 401);
     const devices = (await api(`${schoolPath}/devices`, { token: ownerToken })).body.devices;
     assert.equal(devices.length, 1);
@@ -208,7 +217,7 @@ test('Phase 3 foundation against real PostgreSQL', { timeout: 120_000 }, async (
     assert.equal((await api(`${schoolPath}/members/${staffId}`, { method: 'PATCH', token: adminToken, body: { active: false } })).status, 403);
     assert.equal((await api(`${schoolPath}/members/${staffId}`, { method: 'PATCH', token: ownerToken, body: { active: false } })).status, 200);
     assert.equal((await api(`${schoolPath}`, { token: staffToken })).status, 403);
-    assert.equal((await api(`/v1/schools/${beta.schoolId}`, { token: staffToken })).status, 200);
+    assert.equal((await api(`/v1/schools/${beta.schoolId}`, { token: staffToken })).status, 403);
   });
 
   await t.test('audit is ordered, paginated, isolated and contains no credentials', async () => {

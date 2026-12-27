@@ -38,7 +38,7 @@ function fixtureMembers(pool) {
         ).rows[0];
         if (!tenant || tenant.status !== "active") fail(423, "TENANT_SUSPENDED");
         let user = (
-          await c.query("SELECT id,password_hash FROM users WHERE email=$1 FOR UPDATE", [m.email])
+          await c.query("SELECT id,password_hash FROM users WHERE email=$1 AND school_id=$2 FOR UPDATE", [m.email, m.schoolId])
         ).rows[0];
         if (user) {
           if (!(await verifyPassword(password, user.password_hash)))
@@ -46,8 +46,8 @@ function fixtureMembers(pool) {
         } else {
           user = { id: randomUUID() };
           await c.query(
-            "INSERT INTO users(id,email,name,password_hash) VALUES($1,$2,$3,$4)",
-            [user.id, m.email, name, await hashPassword(password)],
+            "INSERT INTO users(id,email,name,password_hash,school_id) VALUES($1,$2,$3,$4,$5)",
+            [user.id, m.email, name, await hashPassword(password), m.schoolId],
           );
         }
         if (

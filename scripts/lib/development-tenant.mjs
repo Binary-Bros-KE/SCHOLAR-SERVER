@@ -61,8 +61,8 @@ export async function setupDevelopmentTenant(
     await c.query("SELECT pg_advisory_xact_lock(739124,809)");
     const owner = await one(
       c,
-      "SELECT id,email,password_hash FROM users WHERE id=$1 OR email=$2",
-      [get("OWNER_ID"), get("OWNER_EMAIL")],
+      "SELECT id,email,password_hash FROM users WHERE id=$1 OR (email=$2 AND school_id=$3)",
+      [get("OWNER_ID"), get("OWNER_EMAIL"), get("TENANT_ID")],
     );
     if (owner) {
       if (
@@ -71,16 +71,7 @@ export async function setupDevelopmentTenant(
         !(await verifyPassword(get("OWNER_PASSWORD"), owner.password_hash))
       )
         throw new Error("DEV_OWNER_CONFIG_MISMATCH");
-    } else
-      await c.query(
-        "INSERT INTO users(id,email,name,password_hash) VALUES($1,$2,$3,$4)",
-        [
-          get("OWNER_ID"),
-          get("OWNER_EMAIL"),
-          get("OWNER_NAME"),
-          await hashPassword(get("OWNER_PASSWORD")),
-        ],
-      );
+    }
     const tenant = await one(
       c,
       "SELECT id,slug FROM schools WHERE id=$1 OR slug=$2",
@@ -108,6 +99,18 @@ export async function setupDevelopmentTenant(
           get("OWNER_NAME"),
         ],
       );
+      // The owner is an account of this institution, created with it.
+      if (!owner)
+        await c.query(
+          "INSERT INTO users(id,email,name,password_hash,school_id) VALUES($1,$2,$3,$4,$5)",
+          [
+            get("OWNER_ID"),
+            get("OWNER_EMAIL"),
+            get("OWNER_NAME"),
+            await hashPassword(get("OWNER_PASSWORD")),
+            get("TENANT_ID"),
+          ],
+        );
       await seedSchoolSync(c, get("TENANT_ID"), get("TENANT_NAME"));
       await c.query(
         "INSERT INTO memberships(school_id,user_id,role,legacy_access) VALUES($1,$2,'owner',false)",

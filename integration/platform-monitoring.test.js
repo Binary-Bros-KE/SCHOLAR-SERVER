@@ -40,10 +40,10 @@ test(
       password,
       reason: "Verified fixture operator",
     });
-    const auth = await service.login({
-      email: "operator@monitor.test",
-      password,
-    });
+    const auth = await service.login(
+      { email: "operator@monitor.test", password },
+      { platform: true },
+    );
     await service.openBrowserSession(auth.accessToken, "platform");
     await authorizePlatformFixture(
       service,

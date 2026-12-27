@@ -15,7 +15,7 @@ export async function bootstrapPlatformOperator(pool, input) {
     await c.query("SELECT pg_advisory_xact_lock(739124,808)");
     let user = (
       await c.query(
-        "SELECT id,password_hash FROM users WHERE email=$1 FOR UPDATE",
+        "SELECT id,password_hash FROM users WHERE email=$1 AND school_id IS NULL FOR UPDATE",
         [email],
       )
     ).rows[0];

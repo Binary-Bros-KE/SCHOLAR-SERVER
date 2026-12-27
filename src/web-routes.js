@@ -167,7 +167,7 @@ export function createWebRoutes({
     }
     if (method === "POST" && path === "/web/auth/request-recovery") {
       limitAuth(request);
-      send(200, await service.requestAccountRecovery(await readBody(request)));
+      send(200, await service.requestAccountRecovery(await readBody(request), platform ? { platform: true } : { schoolId: tenant?.id }));
       return true;
     }
     // Accounts are created ready to use, so the only token flow left is password recovery.
@@ -182,7 +182,10 @@ export function createWebRoutes({
     if (method === "POST" && path === "/web/auth/login") {
       limitAuth(request);
       const input = await readBody(request);
-      const auth = await service.login(input);
+      const auth = await service.login(
+        input,
+        platform ? { platform: true } : { schoolId: tenant?.id },
+      );
       try {
         if (
           tenant &&

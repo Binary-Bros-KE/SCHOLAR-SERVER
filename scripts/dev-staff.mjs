@@ -38,7 +38,7 @@ try {
   const s = school.id;
   await c.query("BEGIN");
   const users = (
-    await c.query("SELECT id,email FROM users WHERE email LIKE '%@' || $1", [domain])
+    await c.query("SELECT id,email FROM users WHERE school_id=$2 AND email LIKE '%@' || $1", [domain, s])
   ).rows;
   if (remove) {
     const ids = users.map((u) => u.id);
@@ -78,7 +78,7 @@ try {
       if (users.some((u) => u.email === email)) continue;
       const userId = randomUUID(),
         workspace = key === "tutor" ? "tutor" : "admin";
-      await c.query("INSERT INTO users(id,email,name,password_hash) VALUES($1,$2,$3,$4)", [userId, email, `${first} ${last}`, hash]);
+      await c.query("INSERT INTO users(id,email,name,password_hash,school_id) VALUES($1,$2,$3,$4,$5)", [userId, email, `${first} ${last}`, hash, s]);
       await c.query("INSERT INTO memberships(school_id,user_id,role,legacy_access) VALUES($1,$2,'staff',false)", [s, userId]);
       await c.query(
         "INSERT INTO workspace_assignments(school_id,user_id,workspace,role,scope_ids,staff_role_id) VALUES($1,$2,$3,$4,'{}',$5)",

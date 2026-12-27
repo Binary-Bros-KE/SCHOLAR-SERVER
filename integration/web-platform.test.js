@@ -132,20 +132,17 @@ test(
       assert.equal(response.status, 200, await response.clone().text());
       return response.json();
     };
-    // Owners are created ready to use (there is no activation step); an existing identity keeps its password.
+    // Owners are created ready to use (there is no activation step), as accounts of their institution.
     async function ownInstitution(email, schoolName) {
-      let user = (await pool.query("SELECT id FROM users WHERE email=$1", [email])).rows[0];
-      if (!user) {
-        user = { id: randomUUID() };
-        await pool.query(
-          "INSERT INTO users(id,email,name,password_hash) VALUES($1,$2,$3,$4)",
-          [user.id, email, schoolName + " Owner", await hashPassword(password)],
-        );
-      }
+      const user = { id: randomUUID() };
       const schoolId = randomUUID();
       await pool.query(
         "INSERT INTO schools(id,name,subscription_required) VALUES($1,$2,true)",
         [schoolId, schoolName],
+      );
+      await pool.query(
+        "INSERT INTO users(id,email,name,password_hash,school_id) VALUES($1,$2,$3,$4,$5)",
+        [user.id, email, schoolName + " Owner", await hashPassword(password), schoolId],
       );
       const client = await pool.connect();
       try {
@@ -172,8 +169,13 @@ test(
         assert.equal(operator.session.choices, undefined);
         assert.equal((await catalog(ownerA)).status, 401);
         assert.equal((await catalog(ownerB)).status, 401);
-        const tenantOperator = await login(bootstrap.email, "tenant");
-        assert.equal((await catalog(tenantOperator)).status, 401);
+        // An operator account belongs to no institution, so it cannot sign in to the school app.
+        assert.equal(
+          (await publicPost("/web/auth/login", { email: bootstrap.email, password })).status,
+          401,
+        );
+        const tenantOperator = await login("owner-a@admin.test");
+        // School accounts do not exist on the control panel at all.
         assert.equal(
           (
             await publicPost("/admin/auth/login", {
@@ -181,7 +183,7 @@ test(
               password,
             })
           ).status,
-          403,
+          401,
         );
         assert.equal(
           (
@@ -246,7 +248,7 @@ test(
           200,
         );
         const bearer = (
-          await service.login({ email: bootstrap.email, password })
+          await service.login({ email: bootstrap.email, password }, { platform: true })
         ).accessToken;
         await assert.rejects(
           service.platformCatalog(bearer),
@@ -269,9 +271,10 @@ test(
           }),
           (e) => e.code === "LAST_PLATFORM_OPERATOR",
         );
+        // Re-enabling an existing operator account still needs its password.
         await assert.rejects(
           bootstrapPlatformOperator(pool, {
-            email: "owner-a@admin.test",
+            email: bootstrap.email,
             name: "Replacement name",
             password: "Incorrect account password!",
             reason: "Identity proof required",
@@ -305,20 +308,20 @@ test(
       },
     );
     await t.test(
-      "an existing identity can own a second institution with only scoped institution authority",
+      "a second institution's owner is its own account with only scoped institution authority",
       async () => {
-        joined = await ownInstitution("owner-b@admin.test", "Shared owner institution");
+        joined = await ownInstitution("owner-joined@admin.test", "Second owner institution");
         const owner = (
           await pool.query(
             "SELECT m.*,u.name FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.school_id=$1",
             [joined.schoolId],
           )
         ).rows[0];
-        assert.equal(owner.user_id, b.ownerId);
-        assert.equal(owner.name, "Owner B");
+        assert.notEqual(owner.user_id, b.ownerId);
+        assert.equal(owner.name, "Second owner institution Owner");
         assert.equal(owner.legacy_access, false);
-        const second = await login("owner-b@admin.test");
-        assert.equal(second.session.choices.length, 2);
+        const second = await login("owner-joined@admin.test");
+        assert.deepEqual(second.session.choices.map((c) => c.schoolId), [joined.schoolId]);
         assert.equal(second.session.platformOperator, false);
         {
           // Coverage, plan snapshots, isolation and retry checks.
@@ -534,16 +537,17 @@ test(
       },
     );
     await t.test(
-      "suspension waits for tenant work, blocks invitations and isolates shared identities; resume does not revive old school sessions",
+      "suspension waits for tenant work, blocks invitations and leaves other institutions alone; resume does not revive old school sessions",
       async () => {
-        const shared = await login("owner-b@admin.test");
+        const shared = await login("owner-b@admin.test"),
+          joinedOwner = await login("owner-joined@admin.test");
         assert.equal(
           (await api(shared, b.schoolId, "/web/workspace")).status,
           200,
         );
         assert.equal(
           (
-            await api(shared, joined.schoolId, "/web/workspace", {
+            await api(joinedOwner, joined.schoolId, "/web/workspace", {
               legacy: false,
             })
           ).status,
@@ -586,7 +590,7 @@ test(
         );
         assert.equal(
           (
-            await api(shared, joined.schoolId, "/web/workspace", {
+            await api(joinedOwner, joined.schoolId, "/web/workspace", {
               legacy: false,
             })
           ).status,

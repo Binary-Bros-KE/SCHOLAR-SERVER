@@ -170,7 +170,11 @@ export function createCloudAccount({
         });
         session = await publicTransport.request("/v1/auth/login", {
           method: "POST",
-          body: { email: input.email, password: input.password },
+          body: {
+            email: input.email,
+            password: input.password,
+            ...(input.schoolId ? { schoolId: input.schoolId } : {}),
+          },
         });
         if (
           !/^[A-Za-z0-9_-]{43}$/.test(session.accessToken) ||

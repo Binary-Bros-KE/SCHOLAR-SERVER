@@ -11,6 +11,7 @@ import { migrate, loadMigrations } from "../src/database.js";
 import { createService } from "../src/service.js";
 import { createOfflineSigner } from "../src/offline-signer.js";
 import { members } from "./member-fixture.js";
+import { legacyOwner } from "./legacy-fixture.js";
 
 test(
   "admissions lifecycle, atomic conversion and scoped authorization",
@@ -22,15 +23,14 @@ test(
         offlineSigner: createOfflineSigner(),
       }),
       password = "Scholar Admissions Test Password!";
-    const school = await service.provision({
+    const school = await legacyOwner(pool, {
       schoolName: "Admission Institute",
       email: "owner@admission.test",
       name: "Owner",
       password,
     });
     const s = school.schoolId,
-      token = (await service.login({ email: "owner@admission.test", password }))
-        .accessToken;
+      token = school.accessToken;
     const ids = Object.fromEntries(
       [
         "campus",

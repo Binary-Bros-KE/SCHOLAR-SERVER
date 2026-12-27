@@ -348,7 +348,10 @@ export function createWorkspaceService(
       return transaction(pool, async (c) => {
         const actor = await session(c, token);
         const target = (
-          await c.query("SELECT id FROM users WHERE email=$1", [email])
+          await c.query(
+            "SELECT id FROM users WHERE email=$1 AND school_id=(SELECT school_id FROM users WHERE id=$2)",
+            [email, actor.user_id],
+          )
         ).rows[0];
         if (!target) fail(404, "NOT_FOUND");
         const shared = (

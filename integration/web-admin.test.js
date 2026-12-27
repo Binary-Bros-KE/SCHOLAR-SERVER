@@ -79,8 +79,8 @@ test(
         headers: { Origin: origin, "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
-    async function login(email) {
-      const r = await publicPost("/web/auth/login", { email, password });
+    async function login(email, pw = password) {
+      const r = await publicPost("/web/auth/login", { email, password: pw });
       assert.equal(r.status, 200);
       const cookie = r.headers.get("set-cookie").split(";")[0],
         session = await (
@@ -286,7 +286,7 @@ test(
       },
     );
     await t.test(
-      "one identity can join two tenants; institution suspension and recovery never override the other",
+      "the same email in two tenants is two accounts; suspension and recovery stay in one institution",
       async () => {
         const dB = randomUUID();
         await call(ownerB, b.schoolId, "department.create", dB, {
@@ -305,29 +305,26 @@ test(
         });
         d = await get(ownerB, b.schoolId, idB);
         const registrar = { workspace: "admin", role: "registrar", scopeIds: [] };
+        // The same email in institution B is a new account of B with its own password.
+        const bPassword = "Amina In B Long Password!";
         assert.equal(
-          (
-            await grant(ownerB, b.schoolId, idB, "amina@admin.test", registrar, "Same identity", "Different Password Fails!")
-          ).status,
-          401,
-        );
-        assert.equal(
-          (await grant(ownerB, b.schoolId, idB, "amina@admin.test", registrar, "Same identity")).status,
+          (await grant(ownerB, b.schoolId, idB, "amina@admin.test", registrar, "Amina in B", bPassword)).status,
           200,
         );
-        const shared = await login("amina@admin.test");
+        const inA = await login("amina@admin.test");
+        const inB = await login("amina@admin.test", bPassword);
+        assert.deepEqual(inA.session.choices.map((c) => c.schoolId), [a.schoolId]);
+        assert.deepEqual(inB.session.choices.map((c) => c.schoolId), [b.schoolId]);
+        assert.notEqual(inA.session.user.id, inB.session.user.id);
         assert.equal(
-          new Set(shared.session.choices.map((c) => c.schoolId)).size,
-          2,
+          (await api(inA, b.schoolId, "/web/workspace", { legacy: false })).status,
+          403,
         );
+        // Each institution manages only its own account: recovery from A never reaches B.
         const recovery = await api(ownerA, a.schoolId, "/web/people/recovery", {
           body: { email: "amina@admin.test", reason: "Requested reset" },
         });
-        assert.equal(recovery.status, 403);
-        assert.equal(
-          (await recovery.json()).error,
-          "SHARED_IDENTITY_RECOVERY_REQUIRES_OPERATOR",
-        );
+        assert.equal(recovery.status, 200);
         d = await get(ownerA, a.schoolId, id);
         await call(ownerA, a.schoolId, "account.status", id, {
           version: d.employee.version,
@@ -335,26 +332,14 @@ test(
           active: false,
         });
         assert.equal(
-          (await api(shared, a.schoolId, "/web/workspace", { legacy: false }))
+          (await api(inA, a.schoolId, "/web/workspace", { legacy: false }))
             .status,
           403,
         );
         assert.equal(
-          (await api(shared, b.schoolId, "/web/workspace", { legacy: false }))
+          (await api(inB, b.schoolId, "/web/workspace", { legacy: false }))
             .status,
           200,
-        );
-        // A suspended membership elsewhere still makes this a shared identity.
-        const suspendedElsewhere = await api(
-          ownerB,
-          b.schoolId,
-          "/web/people/recovery",
-          { body: { email: "amina@admin.test", reason: "Requested reset" } },
-        );
-        assert.equal(suspendedElsewhere.status, 403);
-        assert.equal(
-          (await suspendedElsewhere.json()).error,
-          "SHARED_IDENTITY_RECOVERY_REQUIRES_OPERATOR",
         );
       },
     );
@@ -598,7 +583,7 @@ test(
           fullPage: true,
         });
         await pool.query(
-          "UPDATE memberships SET active=true WHERE school_id=$1 AND user_id=(SELECT id FROM users WHERE email=$2)",
+          "UPDATE memberships SET active=true WHERE school_id=$1 AND user_id=(SELECT id FROM users WHERE school_id=$1 AND email=$2)",
           [a.schoolId, "amina@admin.test"],
         );
         const tenantPage = await browser.newPage();
@@ -608,8 +593,8 @@ test(
         await tenantPage
           .getByRole("button", { name: "Sign in", exact: true })
           .click();
-        // Someone in two institutions opens one straight away, with no chooser; the address
-        // names the institution (#school/workspace/scoped), and each has its own role.
+        // Amina's account belongs to Institution A only (her account in B is a separate one), and
+        // the address names the institution (#school/workspace/scoped).
         const tenantNav = tenantPage.locator("nav[aria-label='Main navigation']");
         await expect(tenantNav).toBeVisible();
         const openSchool = async (schoolId) => {
@@ -617,13 +602,10 @@ test(
           await tenantPage.goto(`${origin}/#${encodeURIComponent(`${schoolId}/admin/scoped`)}`);
           await expect(tenantNav.getByRole("button", { name: "Students", exact: true })).toBeVisible();
         };
-        // By now Amina is reception in A and a registrar in B.
+        // By now Amina is reception in A.
         await openSchool(a.schoolId);
         await expect(tenantPage.getByText("Here is how Institution A is doing")).toBeVisible();
         assert.equal(await tenantNav.getByRole("button", { name: "Admissions", exact: true }).count(), 0);
-        await openSchool(b.schoolId);
-        await expect(tenantNav.getByRole("button", { name: "Admissions", exact: true })).toBeVisible();
-        assert.equal(await tenantNav.getByRole("button", { name: "Employees", exact: true }).count(), 0);
         await tenantPage.screenshot({
           path: resolve(evidence, "web-02-tenant-switch.png"),
           fullPage: true,
