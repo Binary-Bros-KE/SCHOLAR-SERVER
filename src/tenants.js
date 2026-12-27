@@ -33,6 +33,14 @@ export const reservedSlugs = new Set([
     .map((x) => x.trim().toLowerCase())
     .filter(Boolean),
 ]);
+// The login every new institution starts with; the operator signs in with it to set the school up.
+export const defaultLogin = {
+  email: (process.env.TENANT_DEFAULT_LOGIN_EMAIL || "systeminit@gmail.com")
+    .trim()
+    .toLowerCase(),
+  password: process.env.TENANT_DEFAULT_LOGIN_PASSWORD || "000000",
+  name: "System Init",
+};
 export function tenantSlug(value) {
   if (
     typeof value !== "string" ||
@@ -225,18 +233,43 @@ export function createTenantService(pool, { operator }) {
           ).rows[0];
           if (!plan || plan.currency !== p.currency)
             fail(409, "PLAN_CURRENCY_MISMATCH");
+          // Every institution is owned by the shared setup login; its password is never reset here.
           let user = (
             await c.query("SELECT id FROM users WHERE email=$1", [
-              p.contactEmail,
+              defaultLogin.email,
             ])
           ).rows[0];
           if (!user) {
-            if (!input.access.password) fail(400, "OWNER_PASSWORD_REQUIRED");
             user = { id: randomUUID() };
             await c.query(
               "INSERT INTO users(id,email,name,password_hash) VALUES($1,$2,$3,$4)",
               [
                 user.id,
+                defaultLogin.email,
+                defaultLogin.name,
+                await hashPassword(defaultLogin.password),
+              ],
+            );
+          }
+          // The contact gets a login of their own only when one exists or a password is given.
+          let contact =
+            p.contactEmail === defaultLogin.email
+              ? null
+              : (
+                  await c.query("SELECT id FROM users WHERE email=$1", [
+                    p.contactEmail,
+                  ])
+                ).rows[0];
+          if (
+            !contact &&
+            input.access.password &&
+            p.contactEmail !== defaultLogin.email
+          ) {
+            contact = { id: randomUUID() };
+            await c.query(
+              "INSERT INTO users(id,email,name,password_hash) VALUES($1,$2,$3,$4)",
+              [
+                contact.id,
                 p.contactEmail,
                 p.ownerName || (p.name + " Admin").slice(0, 100),
                 await hashPassword(input.access.password),
@@ -267,6 +300,16 @@ export function createTenantService(pool, { operator }) {
             "INSERT INTO workspace_assignments(school_id,user_id,workspace,role,scope_ids) VALUES($1,$2,'admin','super_admin','{}')",
             [input.id, user.id],
           );
+          if (contact) {
+            await c.query(
+              "INSERT INTO memberships(school_id,user_id,role,legacy_access) VALUES($1,$2,'staff',false)",
+              [input.id, contact.id],
+            );
+            await c.query(
+              "INSERT INTO workspace_assignments(school_id,user_id,workspace,role,scope_ids) VALUES($1,$2,'admin','super_admin','{}')",
+              [input.id, contact.id],
+            );
+          }
           const now = new Date();
           await subscriptionCommand(c, "subscription.assign", input.id, {
             planId,

@@ -148,15 +148,23 @@ test(
       (await pool.query("SELECT to_regclass('platform_onboardings') AS t")).rows[0].t,
       null,
     );
-    assert.equal(
-      (
-        await pool.query(
-          "SELECT 1 FROM memberships WHERE school_id=$1 AND role='owner'",
-          [body.id],
-        )
-      ).rowCount,
-      1,
+    // Both schools are owned by the one shared setup login, with super admin rights.
+    const setupOwners = await pool.query(
+      "SELECT m.school_id FROM memberships m JOIN users u ON u.id=m.user_id JOIN workspace_assignments w ON w.school_id=m.school_id AND w.user_id=m.user_id AND w.workspace='admin' AND w.role='super_admin' WHERE m.role='owner' AND u.email='systeminit@gmail.com'",
     );
+    assert.equal(setupOwners.rowCount, 2);
+    const setupLogin = await fetch(base + "/web/auth/login", {
+      method: "POST",
+      headers: {
+        Origin: `http://arobisca.localhost:${webPort}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        email: "systeminit@gmail.com",
+        password: "000000",
+      }),
+    });
+    assert.equal(setupLogin.status, 200, await setupLogin.clone().text());
     const localOrigin = `http://arobisca.localhost:${webPort}`,
       secondOrigin = `http://second-school.localhost:${webPort}`;
     const publicSession = await ok(
