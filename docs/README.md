@@ -1,16 +1,16 @@
-# Scholar system overview
+# School Desk system overview
 
-Scholar is five independent applications, each in its own GitHub repository with its own
+School Desk (School Management by TANZ, formerly Scholar) is five independent applications, each in its own GitHub repository with its own
 `package.json`, lockfile, `node_modules`, Node version and settings. None imports another's code.
 The frontends reach the API only over HTTP.
 
 | Repository | What it is | Local address | Deployed to |
 | --- | --- | --- | --- |
-| SCHOLAR-SERVER | API, business rules, PostgreSQL migrations, operator scripts | http://localhost:3000 | VPS ([DEPLOY.md](../DEPLOY.md)) |
-| SCHOLAR-REACT | Institution app for admins, tutors and students | http://localhost:5173 | Cloudflare |
-| SCHOLAR-ADMIN | Platform control panel | http://localhost:5174 | Cloudflare |
-| SCHOLAR-WEBSITE | Public website (scaffold) | http://localhost:5175 | Cloudflare |
-| SCHOLAR-PRINT-BRIDGE | Local print service (scaffold) | none yet | installed on site |
+| SCHOOL-DESK-SERVER | API, business rules, PostgreSQL migrations, operator scripts | http://localhost:3000 | VPS ([DEPLOY.md](../DEPLOY.md)) |
+| SCHOOL-DESK-REACT | Institution app for admins, tutors and students | http://localhost:5173 | Cloudflare |
+| SCHOOL-DESK-ADMIN | Platform control panel | http://localhost:5174 | Cloudflare |
+| SCHOOL-DESK-WEBSITE | Public website (scaffold) | http://localhost:5175 | Cloudflare |
+| SCHOOL-DESK-PRINT-BRIDGE | Local print service (scaffold) | none yet | installed on site |
 
 ## Running locally
 

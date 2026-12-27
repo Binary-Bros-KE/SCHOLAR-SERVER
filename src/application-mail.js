@@ -247,8 +247,8 @@ ${school.name}`,
       try {
         await send(schoolId, settings, sealed, {
           to,
-          subject: "Scholar test email",
-          body: "This is a test email from Scholar. Your institution's email settings are working.",
+          subject: "School Desk test email",
+          body: "This is a test email from School Desk. Your institution's email settings are working.",
         });
         return { sent: true };
       } catch (error) {

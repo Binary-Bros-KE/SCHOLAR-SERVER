@@ -1,4 +1,4 @@
-# Deploying the Scholar API (VPS)
+# Deploying the School Desk API (VPS)
 
 This repository is the whole API. It needs nothing from the frontend repositories:
 REACT and ADMIN are deployed separately to Cloudflare and call this API over HTTPS.
@@ -23,8 +23,8 @@ sudo -u postgres psql -c "CREATE ROLE scholar LOGIN PASSWORD 'choose-a-strong-pa
 sudo -u postgres psql -c "CREATE DATABASE scholar OWNER scholar;"
 
 # 2. Code
-git clone https://github.com/Binary-Bros-KE/SCHOLAR-SERVER.git ~/apps/scholar-server
-cd ~/apps/scholar-server
+git clone https://github.com/tanztechhub/SCHOOL-DESK-SERVER.git ~/apps/school-desk-server
+cd ~/apps/school-desk-server
 npm ci --omit=dev
 
 # 3. Account security key (32 random bytes, kept outside the repo, never regenerated)
@@ -66,7 +66,7 @@ npm run setup:platform
 ## Updating
 
 ```bash
-cd ~/apps/scholar-server && git pull && npm ci --omit=dev && pm2 reload scholar-api
+cd ~/apps/school-desk-server && git pull && npm ci --omit=dev && pm2 reload school-desk-api
 ```
 
 ## Notes

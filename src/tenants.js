@@ -24,6 +24,9 @@ export const reservedSlugs = new Set([
   "status",
   "localhost",
   "scholar",
+  "schooldesk",
+  "school-desk",
+  "tanz",
 ]);
 export function tenantSlug(value) {
   if (

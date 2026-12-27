@@ -88,10 +88,10 @@ export function createAccountSecurity(pool, { session, securityKey, deliver }) {
             secret,
             uri:
               "otpauth://totp/" +
-              encodeURIComponent("Scholar:" + user.email) +
+              encodeURIComponent("School Desk:" + user.email) +
               "?secret=" +
               secret +
-              "&issuer=Scholar&algorithm=SHA1&digits=6&period=30",
+              "&issuer=School%20Desk&algorithm=SHA1&digits=6&period=30",
           };
         }
         const secret = base32(randomBytes(20));
@@ -104,10 +104,10 @@ export function createAccountSecurity(pool, { session, securityKey, deliver }) {
           secret,
           uri:
             "otpauth://totp/" +
-            encodeURIComponent("Scholar:" + user.email) +
+            encodeURIComponent("School Desk:" + user.email) +
             "?secret=" +
             secret +
-            "&issuer=Scholar&algorithm=SHA1&digits=6&period=30",
+            "&issuer=School%20Desk&algorithm=SHA1&digits=6&period=30",
         };
       });
     },
