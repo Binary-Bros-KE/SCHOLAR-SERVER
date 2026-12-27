@@ -17,14 +17,15 @@ import { applicationEmail, loadAdmissionSettings } from "./application-mail.js";
 import * as v from "./validation.js";
 import { notifyUsers, staffUsers } from "./notifications.js";
 
-// The list shows open applications by default; admitted ones live on in Students.
+// An admitted application moves to Students, so "all" means every application still here:
+// open and rejected ones. Admitted ones stay reachable by their own filter and in the stats.
 const STATUS_FILTERS = {
   open: ["new", "acknowledged"],
   new: ["new"],
   acknowledged: ["acknowledged"],
   admitted: ["admitted"],
   rejected: ["rejected"],
-  all: ["new", "acknowledged", "admitted", "rejected"],
+  all: ["new", "acknowledged", "rejected"],
 };
 // Acknowledging emails the deposit request; admitting needs an acknowledgement first.
 const TRANSITIONS = {

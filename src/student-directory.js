@@ -5,6 +5,11 @@ import * as v from "./validation.js";
 // The institution-wide student list for administrators, with each student's admission record.
 // Scoped roles (registrars, tutors) keep using /web/records, which limits them to their students.
 const STATUS = ["active", "archived", "all"];
+// A graduate moves to Alumni: they hold a live certificate and have no course still in progress.
+// Someone still taking another course stays a student; revoking the certificate brings them back.
+const isAlumnus = (r) => `EXISTS(SELECT 1 FROM graduations g WHERE g.school_id=${r}.school_id AND g.student_id=${r}.entity_id AND g.status='graduated')
+  AND NOT EXISTS(SELECT 1 FROM course_enrollments e WHERE e.school_id=${r}.school_id AND e.student_id=${r}.entity_id AND e.status='active'
+    AND NOT EXISTS(SELECT 1 FROM graduations g WHERE g.school_id=e.school_id AND g.enrollment_id=e.id AND g.status='graduated'))`;
 export function createStudentDirectoryService(pool, { withSchool }) {
   const within = (token, s, context, work) =>
     withSchool(
@@ -36,7 +41,7 @@ export function createStudentDirectoryService(pool, { withSchool }) {
             `SELECT r.entity_id AS id,r.payload,a.payload AS admission,a.created_at AS admitted_at
              FROM sync_records r
              LEFT JOIN LATERAL (SELECT payload,created_at FROM student_admissions sa WHERE sa.school_id=r.school_id AND sa.student_id=r.entity_id ORDER BY created_at DESC LIMIT 1) a ON true
-             WHERE r.school_id=$1 AND r.entity_type='student' AND NOT r.deleted
+             WHERE r.school_id=$1 AND r.entity_type='student' AND NOT r.deleted AND NOT (${isAlumnus("r")})
                AND ($4='all' OR ($4='active')=COALESCE((r.payload->>'active')::boolean,true))
                AND ($2='' OR position(lower($2) IN lower(concat_ws(' ',r.payload->>'firstName',r.payload->>'lastName',r.payload->>'admissionNumber',a.payload->>'email',a.payload->>'phone',a.payload#>>'{course,name}')))>0)
              ORDER BY a.created_at DESC NULLS LAST,lower(r.payload->>'lastName'),r.entity_id LIMIT 51 OFFSET $3`,
@@ -45,11 +50,11 @@ export function createStudentDirectoryService(pool, { withSchool }) {
         ).rows;
         const stats = (
           await c.query(
-            `SELECT count(*) FILTER (WHERE COALESCE((payload->>'active')::boolean,true))::int AS active,
-                    count(*) FILTER (WHERE NOT COALESCE((payload->>'active')::boolean,true))::int AS archived,
+            `SELECT count(*) FILTER (WHERE COALESCE((r.payload->>'active')::boolean,true) AND NOT (${isAlumnus("r")}))::int AS active,
+                    count(*) FILTER (WHERE NOT COALESCE((r.payload->>'active')::boolean,true) AND NOT (${isAlumnus("r")}))::int AS archived,
                     (SELECT count(*) FROM student_admissions WHERE school_id=$1 AND created_at>=date_trunc('month',now()))::int AS month,
                     (SELECT count(DISTINCT course_id) FROM course_enrollments WHERE school_id=$1 AND status='active')::int AS courses
-             FROM sync_records WHERE school_id=$1 AND entity_type='student' AND NOT deleted`,
+             FROM sync_records r WHERE r.school_id=$1 AND r.entity_type='student' AND NOT r.deleted`,
             [s],
           )
         ).rows[0];

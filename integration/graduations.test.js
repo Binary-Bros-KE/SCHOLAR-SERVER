@@ -186,6 +186,10 @@ test("graduation: checks results and fees, issues certificates, lists alumni and
     assert.equal(mine.certificates[0].graduatedBy, undefined);
     assert.equal((await ok(api("/my-certificates", null, student3, as("student")))).certificates.length, 0);
     await refused(api("/alumni", null, student1, as("student")), 403);
+    // Graduates move from Students to Alumni; the student still finishing stays.
+    const students = await ok(api("/student-directory", null, owner, as("admin", "true"), { status: "all" }));
+    assert.deepEqual(students.rows.map((r) => r.id), [s3.studentId]);
+    assert.equal(students.stats.active, 1);
   });
 
   await t.test("anyone can verify a certificate number; a revoked one shows as revoked", async () => {
@@ -205,6 +209,9 @@ test("graduation: checks results and fees, issues certificates, lists alumni and
     await refused(revoke("Again"), 409, "GRADUATION_ALREADY_REVOKED");
     assert.equal((await verify(certificate.certificateNumber)).certificate.status, "revoked");
     assert.equal((await ok(api("/alumni"))).rows.length, 1);
+    // A revoked certificate brings the student back to Students.
+    const back = await ok(api("/student-directory", null, owner, as("admin", "true"), { status: "all" }));
+    assert.deepEqual(back.rows.map((r) => r.id).sort(), [s1.studentId, s3.studentId].sort());
     assert.equal((await ok(api("/my-certificates", null, student1, as("student")))).certificates.length, 0);
     await ok(results(s1.studentId, { [theory]: 75, [practical]: 90 }));
   });

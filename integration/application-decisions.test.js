@@ -288,6 +288,10 @@ test(
       assert.equal(after.application.status, "admitted");
       assert.equal(after.application.student_id, admitted.studentId);
       assert.equal((await ok(await api("/applications"))).rows.length, 0, "Admitted applications leave the open list");
+      assert.ok(
+        !(await ok(await api("/applications", null, owner, a.schoolId, { status: "all" }))).rows.some((r) => r.id === id),
+        "and the full list: they move to Students",
+      );
       assert.equal((await ok(await api("/applications", null, owner, a.schoolId, { status: "admitted" }))).rows[0].id, id);
       // The admitted student shows in the administrators' directory, linked to the application.
       const directory = await ok(await api("/student-directory"));
