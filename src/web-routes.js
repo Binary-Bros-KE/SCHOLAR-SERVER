@@ -497,6 +497,9 @@ export function createWebRoutes({
       "/web/fees": (q) => service.fees(token, schoolId, context, { filter: q.get("filter") ?? "", search: q.get("search") ?? "", offset: q.get("offset") }),
       "/web/fees/statement": (q) => service.feeStatement(token, schoolId, context, q.get("id")),
       "/web/my-fees": (q) => service.myFees(token, schoolId, context),
+      "/web/my-messages": () => service.myMessages(token, schoolId, context),
+      "/web/messages/audience": () => service.messageAudience(token, schoolId, context),
+      "/web/messages/batches": () => service.messageBatches(token, schoolId, context),
       "/web/graduation": (q) => service.graduationCohorts(token, schoolId, context),
       "/web/graduation/cohort": (q) => service.graduationCohort(token, schoolId, context, q.get("id")),
       "/web/alumni": (q) => service.alumni(token, schoolId, context, { search: q.get("search") ?? "", status: q.get("status") ?? "", offset: q.get("offset") }),
@@ -828,6 +831,10 @@ export function createWebRoutes({
           id: url.searchParams.get("id"),
         }),
       );
+      return true;
+    }
+    if (method === "POST" && path === "/web/my-messages/read") {
+      send(200, await service.myMessageRead(token, schoolId, context, await readBody(request)));
       return true;
     }
     if (method === "POST" && path === "/web/messages/commands") {

@@ -66,11 +66,11 @@ test("messages: contact details, email and WhatsApp to a student, public receipt
     await new Promise((r) => server.close(r));
   });
   const base = "http://127.0.0.1:" + server.address().port;
-  async function login(email) {
+  async function login(email, pass = password) {
     const r = await fetch(base + "/web/auth/login", {
       method: "POST",
       headers: { Origin: origin, "Content-Type": "application/json" },
-      body: JSON.stringify({ email, password }),
+      body: JSON.stringify({ email, password: pass }),
     });
     assert.equal(r.status, 200, email);
     const cookie = r.headers.get("set-cookie").split(";")[0];
@@ -175,7 +175,7 @@ test("messages: contact details, email and WhatsApp to a student, public receipt
       }),
     );
     const operationId = randomUUID();
-    assert.deepEqual(await ok(send({ operationId })), { status: "sent" });
+    assert.deepEqual(await ok(send({ operationId })), { status: "sent", app: false });
     assert.equal(smtp.messages.length, 1);
     assert.match(smtp.messages[0], /your balance is KSh 25,000/);
     assert.match(smtp.messages[0], /Subject: Your fee balance/);
@@ -213,5 +213,87 @@ test("messages: contact details, email and WhatsApp to a student, public receipt
     assert.match(bytes, /\(KES 10,000\.00\) Tj/);
     await refused(fetch(base + "/web/public/receipts?" + new URLSearchParams({ token: "x".repeat(43) })), 404);
     await refused(fetch(base + "/web/public/receipts?token=short"), 404);
+  });
+
+  // The student signs in with their email and phone number (set at admission).
+  const pupil = await login("wanjiru@messages.test", "0712345678");
+  const mine = (path, body) => api(path, body, pupil, a.schoolId, { workspace: "student", legacy: "false" });
+
+  await t.test("a message can also go to the student's app, where their Messages page keeps it", async () => {
+    assert.equal((await context()).appReady, true);
+    const sent = await ok(send({ channel: "whatsapp", recipient: "254712345678", title: "", kind: "reminder", body: "Please pay the balance.", push: true }));
+    assert.deepEqual([sent.status, sent.app], ["opened", true]);
+    const inbox = await ok(mine("/my-messages"));
+    assert.equal(inbox.rows.length, 1);
+    assert.equal(inbox.rows[0].title, "Payment reminder");
+    assert.equal(inbox.rows[0].body, "Please pay the balance.");
+    assert.equal(inbox.rows[0].readAt, null);
+    const bell = await ok(mine("/notifications"));
+    assert.equal(bell.rows[0].page, "Messages");
+    await ok(mine("/my-messages/read", { id: inbox.rows[0].id }));
+    assert.notEqual((await ok(mine("/my-messages"))).rows[0].readAt, null);
+    // Messages sent without the app option stay out of the student's page.
+    await ok(send({ channel: "whatsapp", recipient: "254712345678", title: "" }));
+    assert.equal((await ok(mine("/my-messages"))).rows.length, 1);
+    await refused(api("/messages/audience", null, pupil, a.schoolId, { workspace: "student", legacy: "false" }), 403);
+  });
+
+  await t.test("a bulk message is personalised, emailed by the sender in the background and sent to the app", async () => {
+    const second = await ok(
+      api("/student-admissions/commands", {
+        operationId: randomUUID(),
+        admission: {
+          courseId,
+          cohortId: null,
+          admissionDate: admissionDay(),
+          cohortStartDate: "",
+          upfrontFeeMinor: 0,
+          paymentMethod: cash,
+          transactionCode: "",
+          firstName: "Otieno",
+          lastName: "Ouma",
+          gender: "male",
+          birthDate: "2000-02-02",
+          religion: "",
+          nationality: "Kenyan",
+          email: "otieno@messages.test",
+          phone: "0712345679",
+          nationalId: "ID100002",
+          emergencyContact: { firstName: "Jane", lastName: "O", relation: "Mother", phone: "0722000112" },
+        },
+      }),
+    );
+    const audience = await ok(api("/messages/audience"));
+    assert.deepEqual(audience.students.map((x) => x.name).sort(), ["Otieno Ouma", "Wanjiru Kamau"]);
+    assert.ok(audience.students.every((x) => x.hasEmail && x.hasApp));
+    assert.equal(audience.students.find((x) => x.name === "Otieno Ouma").balanceMinor, "3500000");
+    const before = smtp.messages.length;
+    const bulk = (patch) =>
+      api("/messages/commands", {
+        action: "bulk.send",
+        operationId: randomUUID(),
+        studentIds: [student.studentId, second.studentId],
+        email: true,
+        app: true,
+        title: "Fees for {firstName}",
+        body: "Dear {firstName}, your balance at {school} is {balance}.",
+        audience: { label: "All active students" },
+        ...patch,
+      });
+    const operationId = randomUUID();
+    const result = await ok(bulk({ operationId }));
+    assert.deepEqual([result.total, result.queued], [2, 2]);
+    assert.equal((await ok(bulk({ operationId }))).replayed, true);
+    await service.applicationMailer.flush();
+    const mails = smtp.messages.slice(before);
+    assert.equal(mails.length, 2);
+    assert.ok(mails.some((m) => /Dear Otieno, your balance at Messages A is KES 35,000\.00\./.test(m)));
+    assert.ok(mails.some((m) => /Subject: Fees for Wanjiru/.test(m)));
+    const [batch] = (await ok(api("/messages/batches"))).rows;
+    assert.deepEqual([batch.total, batch.emailSent, batch.emailQueued, batch.appSent, batch.audience], [2, 2, 0, 2, "All active students"]);
+    assert.equal((await ok(mine("/my-messages"))).rows[0].title, "Fees for Wanjiru");
+    await refused(bulk({ email: false, app: false }), 400, "MESSAGE_NO_CHANNEL");
+    await refused(bulk({ studentIds: [] }), 400, "MESSAGE_NO_RECIPIENTS");
+    await refused(bulk({ studentIds: [randomUUID()] }), 404);
   });
 });

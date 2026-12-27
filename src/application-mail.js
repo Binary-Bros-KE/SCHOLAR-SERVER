@@ -206,6 +206,38 @@ ${school.name}`,
     }
     return due.length;
   }
+  // Bulk messages from Communications: each queued email is claimed with a lease, sent, and
+  // marked sent or failed. Unconfigured mail fails at once so the sender sees it; other errors
+  // are retried a few times.
+  async function deliverMessages(limit = 10) {
+    const due = await transaction(pool, async (c) => {
+      const rows = (
+        await c.query(
+          "SELECT school_id,id,recipient,title,body,attempts FROM student_messages WHERE status='queued' AND channel='email' AND next_attempt_at<=now() ORDER BY next_attempt_at LIMIT $1 FOR UPDATE SKIP LOCKED",
+          [limit],
+        )
+      ).rows;
+      for (const r of rows)
+        await c.query("UPDATE student_messages SET next_attempt_at=now()+interval '10 minutes' WHERE school_id=$1 AND id=$2", [r.school_id, r.id]);
+      return rows;
+    });
+    const settings = new Map();
+    for (const m of due) {
+      if (!settings.has(m.school_id)) settings.set(m.school_id, await loadAdmissionSettings(pool, m.school_id));
+      const { settings: s, sealed } = settings.get(m.school_id);
+      try {
+        await send(m.school_id, s, sealed, { to: m.recipient, subject: m.title, body: m.body });
+        await pool.query("UPDATE student_messages SET status='sent',attempts=attempts+1,error=NULL WHERE school_id=$1 AND id=$2", [m.school_id, m.id]);
+      } catch (error) {
+        const final = error?.code === "MAIL_NOT_CONFIGURED" || m.attempts + 1 >= 3;
+        await pool.query(
+          "UPDATE student_messages SET attempts=attempts+1,error=$3,status=CASE WHEN $4 THEN 'failed' ELSE 'queued' END,next_attempt_at=now()+make_interval(mins=>power(2,attempts+1)::int) WHERE school_id=$1 AND id=$2",
+          [m.school_id, m.id, brief(error), final],
+        );
+      }
+    }
+    return due.length;
+  }
   let timer,
     current = null;
   function tick() {
@@ -213,6 +245,7 @@ ${school.name}`,
       try {
         while ((await deliverRecovery()) === 10);
         while ((await deliverDue()) === 10);
+        while ((await deliverMessages()) === 10);
       } catch (error) {
         console.error("Application email delivery failed", { message: brief(error) });
       } finally {
@@ -223,6 +256,7 @@ ${school.name}`,
   }
   return {
     deliverDue,
+    deliverMessages,
     deliverRecovery,
     // Sends one message right away (staff messaging) and reports the outcome instead of queueing.
     async sendNow(schoolId, message) {
