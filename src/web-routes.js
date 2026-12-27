@@ -103,6 +103,25 @@ export function createWebRoutes({
     const token = matches[0]?.[1];
     if (method === "POST" && request.headers.origin !== expectedOrigin)
       fail(403, "ORIGIN_REQUIRED");
+    // The school's sign-in photo is shown before anyone signs in. The URL carries the version,
+    // so a new upload gets a new address and browsers may keep each version for a long time.
+    if (!platform && method === "GET" && path === "/web/public/sign-in-image") {
+      const school = url.searchParams.get("school");
+      if (tenant && tenant.id !== school) fail(403, "TENANT_CONTEXT_MISMATCH");
+      const image = await service.publicSignInImage(school);
+      response.setHeader("Content-Type", image.contentType);
+      response.setHeader("Content-Length", image.data.length);
+      response.setHeader(
+        "Cache-Control",
+        url.searchParams.get("v") === String(image.version)
+          ? "public, max-age=31536000, immutable"
+          : "no-cache",
+      );
+      response.setHeader("Cross-Origin-Resource-Policy", "same-site");
+      response.writeHead(200);
+      response.end(image.data);
+      return true;
+    }
     // Anyone can check a certificate number, e.g. an employer reading a CV.
     if (!platform && method === "GET" && path === "/web/public/certificates") {
       const slug = url.searchParams.get("slug");
@@ -342,6 +361,10 @@ export function createWebRoutes({
           await readBody(request, 8192),
         ),
       );
+      return true;
+    }
+    if (method === "POST" && path === "/web/appearance/sign-in-image") {
+      send(200, await service.signInImageSave(token, schoolId, context, await readBody(request, 3600000)));
       return true;
     }
     if (method === "GET" && path === "/web/institution") {

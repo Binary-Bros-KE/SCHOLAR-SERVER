@@ -2,7 +2,7 @@ import * as v from "../validation.js";
 import { fail } from "../errors.js";
 export const DEFAULT_APPEARANCE = Object.freeze({
   primary: "#08745d",
-  accent: "#139c70",
+  accent: "#f2c14e",
   background: "#f5f8f6",
   surface: "#ffffff",
   font: "poppins",
@@ -35,5 +35,16 @@ export async function appearanceRecord(c, s) {
       [s],
     )
   ).rows[0];
-  return { version: r?.version ?? 0, theme: r?.payload ?? DEFAULT_APPEARANCE };
+  const image = (
+    await c.query(
+      "SELECT version FROM sign_in_images WHERE school_id=$1 AND data IS NOT NULL",
+      [s],
+    )
+  ).rows[0];
+  return {
+    version: r?.version ?? 0,
+    theme: r?.payload ?? DEFAULT_APPEARANCE,
+    // Version of the school's own sign-in photo, or null for the default.
+    signInImage: image?.version ?? null,
+  };
 }

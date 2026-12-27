@@ -216,6 +216,51 @@ test(
       ).rowCount,
       4,
     );
+    // Sign-in photo: Super Admin only, real image bytes, public by slug, versions never reused.
+    const png = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), Buffer.alloc(64, 7)]);
+    const photo = (image, auth = owner, workspace = "admin", legacy = true) =>
+      fetch(
+        base +
+          "/web/appearance/sign-in-image?" +
+          new URLSearchParams({ schoolId: a.schoolId, workspace, legacy: String(legacy) }),
+        {
+          method: "POST",
+          headers: { Origin: origin, Cookie: auth.cookie, "Content-Type": "application/json", "X-Scholar-CSRF": auth.csrf },
+          body: JSON.stringify({ operationId: randomUUID(), image }),
+        },
+      );
+    const publicPhoto = (s, v = "") =>
+      fetch(base + "/web/public/sign-in-image?" + new URLSearchParams({ school: s, ...(v ? { v } : {}) }));
+    assert.equal((await publicPhoto(a.schoolId)).status, 404);
+    assert.equal((await (await api()).json()).signInImage, null);
+    const pngImage = { contentType: "image/png", data: png.toString("base64") };
+    assert.equal((await photo(pngImage, tutor, "tutor", false)).status, 403);
+    assert.equal((await photo(pngImage, accountant, "admin", false)).status, 403);
+    assert.equal((await photo({ contentType: "image/jpeg", data: pngImage.data })).status, 400);
+    assert.equal((await photo({ contentType: "image/svg+xml", data: "PHN2Zz4=" })).status, 400);
+    const uploaded = await photo(pngImage);
+    assert.equal(uploaded.status, 200);
+    const first = (await uploaded.json()).signInImage;
+    assert.equal((await (await api()).json()).signInImage, first);
+    assert.equal((await service.tenantResolve(slug)).appearance.signInImage, first);
+    const served = await publicPhoto(a.schoolId, String(first));
+    assert.equal(served.status, 200);
+    assert.equal(served.headers.get("content-type"), "image/png");
+    assert.match(served.headers.get("cache-control"), /immutable/);
+    assert.deepEqual(Buffer.from(await served.arrayBuffer()), png);
+    assert.equal((await publicPhoto(a.schoolId, "999")).headers.get("cache-control"), "no-cache");
+    assert.equal((await publicPhoto(b.schoolId)).status, 404);
+    assert.equal((await publicPhoto("not-a-school")).status, 400);
+    const removed = await photo(null);
+    assert.equal((await removed.json()).signInImage, null);
+    assert.equal((await publicPhoto(a.schoolId)).status, 404);
+    const again = (await (await photo(pngImage)).json()).signInImage;
+    assert.ok(again > first, "a new upload gets a new version");
+    assert.equal(
+      (await pool.query("SELECT 1 FROM audit_events WHERE school_id=$1 AND event='appearance.sign-in-image'", [a.schoolId]))
+        .rowCount,
+      3,
+    );
     await t.test(
       "live preview, reset on navigation, save, fonts, mobile and inherited themes",
       { skip: process.env.SCHOLAR_APPEARANCE_E2E !== "1" },
