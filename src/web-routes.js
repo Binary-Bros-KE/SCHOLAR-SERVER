@@ -463,6 +463,7 @@ export function createWebRoutes({
       "/web/dashboard": (q) => service.adminDashboard(token, schoolId, context),
       "/web/reports": (q) => service.reports(token, schoolId, context),
       "/web/notifications": (q) => service.notifications(token, schoolId, context),
+      "/web/push/key": (q) => service.pushKey(token, schoolId, context),
       "/web/student-documents": (q) => service.studentDocuments(token, schoolId, context, q.get("studentId")),
     };
     if (method === "GET" && classroomReads[path]) {
@@ -493,6 +494,10 @@ export function createWebRoutes({
     }
     if (method === "POST" && path === "/web/student-documents/commands") {
       send(200, await service.studentDocumentCommand(token, schoolId, context, await readBody(request, 4718592)));
+      return true;
+    }
+    if (method === "POST" && path === "/web/push/commands") {
+      send(200, await service.pushCommand(token, schoolId, context, await readBody(request, 4096)));
       return true;
     }
     if (method === "POST" && path === "/web/notifications/commands") {

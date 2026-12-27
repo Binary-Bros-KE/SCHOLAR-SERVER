@@ -13,6 +13,7 @@ import { createFeeService } from "./fees.js";
 import { createGraduationService } from "./graduations.js";
 import { createInsightService } from "./insights.js";
 import { createNotificationService } from "./notifications.js";
+import { createPushSender } from "./push.js";
 import { createStudentDocumentService } from "./student-documents.js";
 import { createPaymentMethodService } from "./payment-methods.js";
 import { createTransactionService } from "./transactions.js";
@@ -77,10 +78,12 @@ async function session(client, accessToken) {
 
 export function createService(
   pool,
-  { offlineSigner, securityKey = randomBytes(32), production = false, files = null } = {},
+  { offlineSigner, securityKey = randomBytes(32), production = false, files = null, push = null } = {},
 ) {
   const deliver = accountDelivery(securityKey);
   const applicationMailer = createApplicationMailer(pool, { securityKey, production });
+  // Web push: `push` holds the VAPID keys (null turns sending off, notifications stay in-app).
+  const pushSender = createPushSender(pool, { keys: push });
   async function withSchool(
     accessToken,
     schoolId,
@@ -144,7 +147,8 @@ export function createService(
     ...createFeeService(pool, { withSchool }),
     ...createGraduationService(pool, { withSchool }),
     ...createInsightService(pool, { withSchool }),
-    ...createNotificationService(pool, { withSchool }),
+    ...createNotificationService(pool, { withSchool, pushPublicKey: push?.publicKey ?? null }),
+    pushSender,
     ...createStudentDocumentService(pool, { withSchool, files }),
     ...createPaymentMethodService(pool, { withSchool }),
     ...createTransactionService(pool, { withSchool }),

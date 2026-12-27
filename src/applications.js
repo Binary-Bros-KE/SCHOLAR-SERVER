@@ -15,6 +15,7 @@ import { activeCohorts } from "./cohorts.js";
 import { listPaymentMethods } from "./payment-methods.js";
 import { applicationEmail, loadAdmissionSettings } from "./application-mail.js";
 import * as v from "./validation.js";
+import { notifyUsers, staffUsers } from "./notifications.js";
 
 // The list shows open applications by default; admitted ones live on in Students.
 const STATUS_FILTERS = {
@@ -148,6 +149,12 @@ export function createApplicationService(pool, { withSchool, mailer }) {
           "INSERT INTO student_applications(school_id,id,operation_id,request_hash,course_id,course_name,payload) VALUES($1,$2,$3,$4,$5,$6,$7)",
           [s.id, id, operationId, hash, courseId, course.name, payload],
         );
+        await notifyUsers(c, s.id, await staffUsers(c, s.id, ["super_admin", "registrar"], "Applications"), {
+          kind: "application.received",
+          title: `New application: ${[payload.firstName, payload.lastName].filter(Boolean).join(" ") || "Applicant"}`,
+          body: course.name,
+          page: "Applications",
+        });
         return { reference: id };
       });
     },

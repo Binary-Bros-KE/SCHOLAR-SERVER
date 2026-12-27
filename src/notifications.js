@@ -3,6 +3,7 @@ import { WEB_CONTEXT } from "./web-context.js";
 import { hashToken } from "./security.js";
 import { fail } from "./errors.js";
 import * as v from "./validation.js";
+import { pushEndpoint } from "./push.js";
 
 // In-app notifications, shown under the bell in the top bar. The actions that matter to someone
 // add them in the same transaction: a quiz published, results released, a payment recorded,
@@ -43,8 +44,20 @@ export async function cohortTutorUser(c, s, cohortId) {
     ])
   ).rows[0]?.user_id;
 }
+// Staff who work a page: admin logins whose level allows it and whose role shows that tab,
+// plus the institution owner. E.g. new applications go to registrars and Super Admins.
+export async function staffUsers(c, s, levels, tab) {
+  return (
+    await c.query(
+      `SELECT a.user_id FROM workspace_assignments a LEFT JOIN staff_roles r ON r.school_id=a.school_id AND r.id=a.staff_role_id
+       WHERE a.school_id=$1 AND a.workspace='admin' AND a.role=ANY($2) AND (r.tabs IS NULL OR $3=ANY(r.tabs))
+       UNION SELECT user_id FROM memberships WHERE school_id=$1 AND role='owner'`,
+      [s, levels, tab],
+    )
+  ).rows.map((r) => r.user_id);
+}
 
-export function createNotificationService(pool, { withSchool }) {
+export function createNotificationService(pool, { withSchool, pushPublicKey = null }) {
   const one = async (c, sql, args) => (await c.query(sql, args)).rows[0];
   const within = (token, s, context, work) =>
     withSchool(
@@ -87,6 +100,40 @@ export function createNotificationService(pool, { withSchool }) {
         );
         return { read: r.rowCount };
       });
+    },
+    // The key a browser needs to sign up for push; null when push is turned off on this server.
+    pushKey(token, s, context) {
+      return within(token, s, context, async () => ({ publicKey: pushPublicKey }));
+    },
+    // Turn push on or off for this device (a browser or installed app) for the signed-in person.
+    pushCommand(token, s, context, input) {
+      v.fields(input, ["action", "subscription", "endpoint"], ["action"]);
+      if (input.action === "subscribe") {
+        const sub = input.subscription;
+        if (!sub || typeof sub !== "object") fail(400, "INVALID_PUSH_SUBSCRIPTION");
+        v.fields(sub, ["endpoint", "keys", "expirationTime"], ["endpoint", "keys"]);
+        v.fields(sub.keys, ["p256dh", "auth"]);
+        const endpoint = pushEndpoint(sub.endpoint);
+        const key = (x, max) => typeof x === "string" && x.length <= max && /^[A-Za-z0-9_-]+={0,2}$/.test(x);
+        if (!endpoint || !key(sub.keys.p256dh, 200) || !key(sub.keys.auth, 100)) fail(400, "INVALID_PUSH_SUBSCRIPTION");
+        if (!pushPublicKey) fail(503, "PUSH_UNAVAILABLE");
+        return within(token, s, context, async (c, userId) => {
+          // A device belongs to whoever signed up on it last (e.g. a shared office computer).
+          await c.query(
+            "INSERT INTO push_subscriptions(school_id,user_id,endpoint,p256dh,auth) VALUES($1,$2,$3,$4,$5) ON CONFLICT(school_id,endpoint) DO UPDATE SET user_id=$2,p256dh=$4,auth=$5,created_at=now()",
+            [s, userId, endpoint, sub.keys.p256dh, sub.keys.auth],
+          );
+          return { subscribed: true };
+        });
+      }
+      if (input.action === "unsubscribe") {
+        if (typeof input.endpoint !== "string" || input.endpoint.length > 1000) fail(400, "INVALID_PUSH_SUBSCRIPTION");
+        return within(token, s, context, async (c, userId) => {
+          const r = await c.query("DELETE FROM push_subscriptions WHERE school_id=$1 AND user_id=$2 AND endpoint=$3", [s, userId, input.endpoint]);
+          return { subscribed: false, removed: r.rowCount };
+        });
+      }
+      fail(400, "INVALID_INPUT");
     },
   };
 }

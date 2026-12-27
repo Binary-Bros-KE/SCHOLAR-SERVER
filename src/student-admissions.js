@@ -10,6 +10,7 @@ import { checkedPaymentMethod, listPaymentMethods } from "./payment-methods.js";
 import { recordFeePayment } from "./finance-payments.js";
 import * as v from "./validation.js";
 import { hashPassword } from "./security.js";
+import { notifyUsers, staffUsers } from "./notifications.js";
 
 // Creates the student, course enrolment and admission record, numbering the admission.
 // Callers hold the transaction; the lock serialises admission numbers per institution.
@@ -184,6 +185,13 @@ export async function admitStudent(c, s, actor, { courseId, cohortId = null, stu
     login,
     receiptNumber: receipt?.number ?? null,
   };
+  // Tell the other admissions staff (not whoever admitted the student).
+  await notifyUsers(c, s, (await staffUsers(c, s, ["super_admin", "registrar"], "Students")).filter((id) => id !== actor), {
+    kind: "student.admitted",
+    title: `New student admitted: ${result.name}`,
+    body: `${result.admissionNumber} · ${result.course}`,
+    page: "Students",
+  });
   return result;
 }
 const admitters = ["super_admin", "registrar"];

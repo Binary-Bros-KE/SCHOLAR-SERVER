@@ -197,6 +197,13 @@ export function createClassroomService(pool, { withSchool }) {
         "INSERT INTO cohort_lessons(school_id,id,cohort_id,lesson_date,start_time,end_time,topic,notes,status,created_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
         [s, id, cohort.id, d.lessonDate, d.startTime, d.endTime, d.topic, d.notes, d.status, who.userId],
       );
+      if (d.status === "planned")
+        await notifyUsers(c, s, await cohortStudentUsers(c, s, cohort.id), {
+          kind: "lesson.scheduled",
+          title: `New lesson: ${d.topic || cohort.name}`,
+          body: `${d.lessonDate}, ${d.startTime.slice(0, 5)}–${d.endTime.slice(0, 5)}`,
+          page: "My classes",
+        });
       return { result: { id }, entityId: id };
     }
     if (action === "lesson.fill") {
@@ -218,6 +225,14 @@ export function createClassroomService(pool, { withSchool }) {
           "INSERT INTO cohort_lessons(school_id,id,cohort_id,lesson_date,start_time,end_time,created_by) VALUES($1,$2,$3,$4,$5,$6,$7)",
           [s, randomUUID(), cohort.id, d, cohort.schedule.startTime, cohort.schedule.endTime, who.userId],
         );
+      // One notice for the whole batch, not one per lesson.
+      if (fresh.length)
+        await notifyUsers(c, s, await cohortStudentUsers(c, s, cohort.id), {
+          kind: "lesson.scheduled",
+          title: `${fresh.length} new lesson${fresh.length === 1 ? "" : "s"}: ${cohort.name}`,
+          body: `From ${[...fresh].sort()[0]}`,
+          page: "My classes",
+        });
       return { result: { created: fresh.length, skipped: dates.length - fresh.length }, entityId: cohort.id };
     }
     if (action === "lesson.update" || action === "lesson.delete") {

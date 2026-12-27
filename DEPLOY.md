@@ -86,6 +86,18 @@ TENANT_RESERVED_SLUGS=server,hcc,barista-staging,www,mail
 TRUST_PROXY=true
 ```
 
+Push notifications (phones and computers, even when the app is closed) need a key pair. Generate it
+once with `npm run push:keys` and add the three printed lines to `.env`:
+
+```ini
+VAPID_PUBLIC_KEY=...
+VAPID_PRIVATE_KEY=...
+VAPID_SUBJECT=mailto:support@schooldesk.app
+```
+
+Keep these keys for good: new keys make every device sign up for notifications again. Without
+them, notifications still appear under the bell; only phone and desktop pushes are off.
+
 Student documents stay in the database until a file bucket is configured. To use Cloudflare R2
 or Backblaze B2, add the `SCHOLAR_FILES_*` settings (see `src/file-store.js`) and run
 `npm run files:move` once to move existing files.

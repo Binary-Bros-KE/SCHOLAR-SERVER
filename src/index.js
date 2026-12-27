@@ -1,5 +1,6 @@
 import { createApp } from "./app.js";
 import { fileStore } from "./file-store.js";
+import { loadPushKeys } from "./push.js";
 import { createPool, migrate } from "./database.js";
 import { createService } from "./service.js";
 import { loadOfflineSigner } from "./offline-signer.js";
@@ -43,6 +44,7 @@ const service = pool
       ),
       production: config.production,
       files: fileStore(),
+      push: loadPushKeys({ production: config.production }),
     })
     : undefined;
 const server = createApp({
@@ -56,6 +58,8 @@ const server = createApp({
 });
 // Sends applicant emails (acknowledgements, rejections) in the background.
 service?.applicationMailer.start();
+// Pushes new in-app notifications to the devices people turned notifications on for.
+service?.pushSender.start();
 server.listen(port, host, () =>
   console.log(`Scholar server: http://${host}:${port}/health`),
 );
@@ -74,6 +78,7 @@ for (const signal of ["SIGTERM", "SIGINT"]) {
     }, 10000);
     deadline.unref();
     service?.applicationMailer.stop();
+    service?.pushSender.stop();
     server.close(() => {
       clearTimeout(deadline);
       void pool?.end();

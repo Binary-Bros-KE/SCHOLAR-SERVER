@@ -48,11 +48,13 @@
     "test:applications": "node --test integration/applications.test.js",
     "test:ui:applications": "node scripts/test-applications.mjs",
     "test:ui:appearance": "node scripts/test-appearance.mjs",
-    "files:move": "node --env-file-if-exists=.env scripts/move-documents.mjs"
+    "files:move": "node --env-file-if-exists=.env scripts/move-documents.mjs",
+    "push:keys": "node scripts/push-keys.mjs"
   },
   "dependencies": {
     "nodemailer": "10.6.2",
-    "pg": "8.23.1"
+    "pg": "8.23.1",
+    "web-push": "3.6.7"
   },
   "devDependencies": {
     "@playwright/test": "1.65.1",
