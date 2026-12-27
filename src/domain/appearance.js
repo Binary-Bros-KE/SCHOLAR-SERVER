@@ -1,8 +1,8 @@
 import * as v from "../validation.js";
 import { fail } from "../errors.js";
 export const DEFAULT_APPEARANCE = Object.freeze({
-  primary: "#08745d",
-  accent: "#f2c14e",
+  primary: "#003e7c",
+  accent: "#00a0ac",
   background: "#f5f8f6",
   surface: "#ffffff",
   font: "poppins",
