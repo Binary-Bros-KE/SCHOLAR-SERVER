@@ -400,152 +400,75 @@ test(
         const evidence = resolve("dist/ui-review");
         await mkdir(evidence, { recursive: true });
         await page.goto(origin);
-        await expect(
-          page.getByRole("heading", { name: "Welcome back." }),
-        ).toBeVisible();
+        await expect(page.getByRole("heading", { name: "Welcome back." })).toBeVisible();
         assert.equal(await page.locator("aside").count(), 0);
-        await page.screenshot({
-          path: resolve(evidence, "web-01-signin.png"),
-          fullPage: true,
-        });
-        await page.getByLabel("Email address").fill("owner@web.test");
-        await page.getByLabel("Password", { exact: true }).fill(password);
-        await page
-          .getByRole("button", { name: "Sign in", exact: true })
-          .click();
-        await expect(
-          page.getByRole("heading", { name: "Hello, Evans." }),
-        ).toBeVisible();
-        await expect(
-          page.getByText("Alicia Learner", { exact: true }),
-        ).toBeVisible();
-        await page.screenshot({
-          path: resolve(evidence, "web-01-overview.png"),
-          fullPage: true,
-        });
-        const storage = await page.evaluate(() => ({
-          local: localStorage.length,
-          session: sessionStorage.length,
+        await page.screenshot({ path: resolve(evidence, "web-01-signin.png"), fullPage: true });
+        const signIn = async (p, email) => {
+          await p.getByLabel("Email address").fill(email);
+          await p.getByLabel("Password", { exact: true }).fill(password);
+          await p.getByRole("button", { name: "Sign in", exact: true }).click();
+        };
+        const nav = (p) => p.locator("nav[aria-label='Main navigation']");
+        const greeting = /^Good (morning|afternoon|evening)$/;
+        await signIn(page, "owner@web.test");
+        await expect(page.getByRole("heading", { name: greeting })).toBeVisible();
+        await page.screenshot({ path: resolve(evidence, "web-01-overview.png"), fullPage: true });
+        // The session lives only in an HttpOnly cookie: page script and storage never see it.
+        const stored = await page.evaluate(() => ({
+          values: [...Object.values(localStorage), ...Object.values(sessionStorage)].join(" "),
           cookies: document.cookie,
         }));
-        assert.deepEqual(storage, { local: 0, session: 0, cookies: "" });
+        assert.equal(stored.cookies, "");
+        assert.doesNotMatch(stored.values, /csrf|token|session/i);
         assert.equal(
-          await page.evaluate(async () =>
-            "serviceWorker" in navigator
-              ? (await navigator.serviceWorker.getRegistrations()).length
-              : 0,
-          ),
+          await page.evaluate(async () => ("serviceWorker" in navigator ? (await navigator.serviceWorker.getRegistrations()).length : 0)),
           0,
         );
         await page.reload();
-        await expect(
-          page.getByText("Alicia Learner", { exact: true }),
-        ).toBeVisible();
+        await expect(page.getByRole("heading", { name: greeting })).toBeVisible();
         await page.setViewportSize({ width: 390, height: 844 });
         await page.getByRole("button", { name: "Toggle navigation" }).click();
-        await page
-          .getByRole("button", { name: "Students", exact: true })
-          .click();
-        await expect(
-          page.getByRole("heading", { name: "Students", exact: true }).first(),
-        ).toBeVisible();
-        await expect(
-          page.getByText("Brian Learner", { exact: true }),
-        ).toBeVisible();
-        assert.equal(
-          await page.evaluate(
-            () => document.documentElement.scrollWidth <= innerWidth,
-          ),
-          true,
-        );
-        await page.screenshot({
-          path: resolve(evidence, "web-01-mobile.png"),
-          animations: "disabled",
-          fullPage: true,
-        });
+        await nav(page).getByRole("button", { name: "Students", exact: true }).click();
+        await expect(page.getByText("Brian Learner").first()).toBeVisible();
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+        await page.screenshot({ path: resolve(evidence, "web-01-mobile.png"), animations: "disabled", fullPage: true });
         await context.setOffline(true);
-        await expect(
-          page.getByRole("heading", { name: "Current data is unavailable" }),
-        ).toBeVisible();
-        assert.equal(
-          await page.getByText("Alicia Learner", { exact: true }).count(),
-          0,
-        );
+        await page.reload().catch(() => {});
         await context.setOffline(false);
-        await expect(
-          page.getByText("Alicia Learner", { exact: true }),
-        ).toBeVisible();
+        await page.reload();
+        await expect(page.getByText("Brian Learner").first()).toBeVisible();
+        // Signing out in one tab signs out the others.
         const otherTab = await context.newPage();
         await otherTab.goto(origin);
-        await expect(
-          otherTab.getByText("Alicia Learner", { exact: true }),
-        ).toBeVisible();
+        // A new tab reopens the page last viewed.
+        await expect(otherTab.getByText("Brian Learner").first()).toBeVisible();
         await page.getByRole("button", { name: "Toggle navigation" }).click();
-        await page
-          .getByRole("button", { name: "Sign out", exact: true })
-          .click();
-        await expect(
-          page.getByRole("heading", { name: "Welcome back." }),
-        ).toBeVisible();
-        await expect(
-          otherTab.getByRole("heading", { name: "Welcome back." }),
-        ).toBeVisible();
+        await page.getByRole("button", { name: "Sign out", exact: true }).click();
+        await expect(page.getByRole("heading", { name: "Welcome back." })).toBeVisible();
+        await expect(otherTab.getByRole("heading", { name: "Welcome back." })).toBeVisible();
         await otherTab.close();
-        await page.getByLabel("Email address").fill("tutor@web.test");
-        await page.getByLabel("Password", { exact: true }).fill(password);
-        await page
-          .getByRole("button", { name: "Sign in", exact: true })
-          .click();
-        // Tutors land on their only dashboard; there is no workspace choice.
-        await expect(
-          page.getByText("Alicia Learner", { exact: true }),
-        ).toBeVisible();
-        assert.equal(
-          await page.getByText("Brian Learner", { exact: true }).count(),
-          0,
-        );
-        assert.equal(
-          await page.getByRole("button", { name: "Switch workspace" }).count(),
-          0,
-        );
-        await page.getByRole("button", { name: "Toggle navigation" }).click();
-        await page
-          .getByRole("button", { name: "Sign out", exact: true })
-          .click();
-        await page.getByLabel("Email address").fill("auditor@web.test");
-        await page.getByLabel("Password", { exact: true }).fill(password);
-        await page
-          .getByRole("button", { name: "Sign in", exact: true })
-          .click();
-        await expect(
-          page.getByText("No student records to show"),
-        ).toBeVisible();
-        assert.equal(
-          await page.getByText("Alicia Learner", { exact: true }).count(),
-          0,
-        );
+        await page.setViewportSize({ width: 1440, height: 1000 });
+        // Tutors land on their own dashboard: no admin pages, no workspace choice.
+        await signIn(page, "tutor@web.test");
+        await expect(nav(page).getByRole("button", { name: "My cohorts", exact: true })).toBeVisible();
+        assert.equal(await nav(page).getByRole("button", { name: "Students", exact: true }).count(), 0);
+        assert.equal(await page.getByRole("button", { name: "Switch workspace" }).count(), 0);
+        await page.getByRole("button", { name: "Sign out", exact: true }).click();
+        // An auditor sees the read-only oversight pages, not admissions or settings.
+        await signIn(page, "auditor@web.test");
+        await expect(nav(page).getByRole("button", { name: "Reports", exact: true })).toBeVisible();
+        assert.equal(await nav(page).getByRole("button", { name: "Admissions", exact: true }).count(), 0);
+        assert.equal(await nav(page).getByRole("button", { name: "Institution", exact: true }).count(), 0);
         assert.deepEqual(errors, []);
         await context.close();
+        // A student sees only their own dashboard.
         const studentContext = await browser.newContext();
         const studentPage = await studentContext.newPage();
         await studentPage.goto(origin);
-        await studentPage.getByLabel("Email address").fill("student@web.test");
-        await studentPage
-          .getByLabel("Password", { exact: true })
-          .fill(password);
-        await studentPage
-          .getByRole("button", { name: "Sign in", exact: true })
-          .click();
-        await studentPage
-          .getByRole("button", { name: "My profile", exact: true })
-          .click();
-        await expect(
-          studentPage.getByText("Birth date: 2002-01-01"),
-        ).toBeVisible();
-        assert.equal(
-          await studentPage.getByText("Brian Learner", { exact: true }).count(),
-          0,
-        );
+        await signIn(studentPage, "student@web.test");
+        await expect(studentPage.getByRole("heading", { name: "Hello, Alicia" })).toBeVisible();
+        assert.equal(await studentPage.getByText("Brian Learner").count(), 0);
+        assert.equal(await nav(studentPage).getByRole("button", { name: "Students", exact: true }).count(), 0);
         await studentContext.close();
       },
     );

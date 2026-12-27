@@ -858,7 +858,7 @@ test(
           .filter({ hasText: "Browser annual plan" })
           .locator("code")
           .innerText();
-        await ownInstitution(
+        const browserSchool = await ownInstitution(
           "browser-owner@platform.test",
           "Browser tertiary institution",
         );
@@ -935,7 +935,7 @@ test(
           await command(
             operator,
             "subscription.assign",
-            legacyHandoff.schoolId,
+            browserSchool.schoolId,
             {
               planId: browserPlanId,
               status: "active",

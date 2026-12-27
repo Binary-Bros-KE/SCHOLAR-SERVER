@@ -1,11 +1,11 @@
 import { spawn } from "node:child_process";
 const child = spawn(
   process.execPath,
-  ["--test", "integration/web-academics.test.js"],
+  ["--test", "integration/web-journey.test.js"],
   {
     stdio: "inherit",
     windowsHide: true,
-    env: { ...process.env, SCHOLAR_WEB_ACADEMICS_E2E: "1" },
+    env: { ...process.env, SCHOLAR_JOURNEY_E2E: "1" },
   },
 );
 child.on("exit", (code) => (process.exitCode = code ?? 1));

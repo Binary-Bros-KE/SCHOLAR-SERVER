@@ -506,16 +506,16 @@ test(
           }),
         ).toHaveCount(0);
         await expect(
-          tenantPage.getByRole("button", {
-            name: "Institution setup",
-            exact: true,
-          }),
+          tenantPage
+            .locator("nav[aria-label='Main navigation']")
+            .getByRole("button", { name: "Institution", exact: true }),
         ).toBeVisible();
         await tenantPage
+          .locator("nav[aria-label='Main navigation']")
           .getByRole("button", { name: "Students", exact: true })
           .click();
         await expect(
-          tenantPage.getByText("Student records", { exact: true }),
+          tenantPage.getByRole("region", { name: "Student statistics" }),
         ).toBeVisible();
         await expect(
           tenantPage.getByText("Redeem institution licence", { exact: true }),
@@ -531,14 +531,14 @@ test(
           "active subscription",
         );
         await expect(
-          tenantPage.getByText("Student records", { exact: true }),
+          tenantPage.getByRole("region", { name: "Student statistics" }),
         ).toHaveCount(0);
         await pool.query(
           "UPDATE platform_subscriptions SET status='trial' WHERE school_id=(SELECT id FROM schools WHERE slug='nova')",
         );
         await tenantPage.clock.runFor(31000);
         await expect(
-          tenantPage.getByText("Student records", { exact: true }),
+          tenantPage.getByRole("region", { name: "Student statistics" }),
         ).toBeVisible();
       },
     );

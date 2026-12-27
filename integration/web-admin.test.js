@@ -545,7 +545,7 @@ test(
         await employeeForm.getByLabel(/^Job title/).fill("Tutor");
         await employeeForm.getByLabel(/^Employee number/).fill("EMP-UI");
         await employeeForm.getByLabel(/Can access system/).check();
-        await employeeForm.getByLabel(/^Role/).selectOption("tutor");
+        await employeeForm.getByLabel(/^Role/).selectOption({ label: "Tutor" });
         await employeeForm.getByLabel(/^Password/).fill(password);
         await employeeForm.getByLabel(/^Confirm password/).fill(password);
         await employeeForm
@@ -608,29 +608,22 @@ test(
         await tenantPage
           .getByRole("button", { name: "Sign in", exact: true })
           .click();
-        await tenantPage
-          .locator(".choice-card")
-          .filter({ hasText: "Institution A" })
-          .click();
-        await expect(tenantPage.locator(".institution strong")).toHaveText(
-          "Institution A",
-        );
-        await tenantPage
-          .getByRole("button", { name: "Switch workspace", exact: true })
-          .click();
-        await tenantPage
-          .locator(".choice-card")
-          .filter({ hasText: "Institution B" })
-          .click();
-        await expect(tenantPage.locator(".institution strong")).toHaveText(
-          "Institution B",
-        );
-        assert.equal(
-          await tenantPage
-            .getByRole("button", { name: "Employees", exact: true })
-            .count(),
-          0,
-        );
+        // Someone in two institutions opens one straight away, with no chooser; the address
+        // names the institution (#school/workspace/scoped), and each has its own role.
+        const tenantNav = tenantPage.locator("nav[aria-label='Main navigation']");
+        await expect(tenantNav).toBeVisible();
+        const openSchool = async (schoolId) => {
+          await tenantPage.goto("about:blank");
+          await tenantPage.goto(`${origin}/#${encodeURIComponent(`${schoolId}/admin/scoped`)}`);
+          await expect(tenantNav.getByRole("button", { name: "Students", exact: true })).toBeVisible();
+        };
+        // By now Amina is reception in A and a registrar in B.
+        await openSchool(a.schoolId);
+        await expect(tenantPage.getByText("Here is how Institution A is doing")).toBeVisible();
+        assert.equal(await tenantNav.getByRole("button", { name: "Admissions", exact: true }).count(), 0);
+        await openSchool(b.schoolId);
+        await expect(tenantNav.getByRole("button", { name: "Admissions", exact: true })).toBeVisible();
+        assert.equal(await tenantNav.getByRole("button", { name: "Employees", exact: true }).count(), 0);
         await tenantPage.screenshot({
           path: resolve(evidence, "web-02-tenant-switch.png"),
           fullPage: true,
