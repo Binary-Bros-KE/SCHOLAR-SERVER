@@ -8,7 +8,7 @@ import * as v from "./validation.js";
 import { transaction } from "./database.js";
 const MAX_SIGN_IN_IMAGE = 2621440;
 // Only real JPEG, PNG and WebP files are stored: the declared type must match the file's bytes.
-const IMAGE_SIGNATURES = {
+export const IMAGE_SIGNATURES = {
   "image/jpeg": (b) => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff,
   "image/png": (b) => b.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])),
   "image/webp": (b) => b.subarray(0, 4).toString("latin1") === "RIFF" && b.subarray(8, 12).toString("latin1") === "WEBP",

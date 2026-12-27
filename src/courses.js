@@ -3,6 +3,8 @@ import { assertNotGraduated } from "./graduations.js";
 import { authorizeWebRoles } from "./web-context.js";
 import { canonicalAcademic } from "./domain/academics.js";
 import { coursePayload, courseScores, courseGrade } from "./domain/courses.js";
+import { IMAGE_SIGNATURES } from "./appearance.js";
+import { transaction } from "./database.js";
 import { fail } from "./errors.js";
 import * as v from "./validation.js";
 
@@ -17,15 +19,33 @@ const actions = [
   "enrollment.withdraw",
   "results.save",
 ];
+// Course cover photos: JPEG, PNG or WebP up to 2.5 MB (the app resizes them before upload).
+const MAX_COURSE_IMAGE = 2621440;
+function courseImage(input) {
+  if (input === null) return null;
+  if (!input || typeof input !== "object") fail(400, "INVALID_COURSE_IMAGE");
+  v.fields(input, ["contentType", "data"]);
+  if (!IMAGE_SIGNATURES[input.contentType] || typeof input.data !== "string" || !/^[A-Za-z0-9+/]+={0,2}$/.test(input.data))
+    fail(400, "INVALID_COURSE_IMAGE");
+  const data = Buffer.from(input.data, "base64");
+  if (data.length > MAX_COURSE_IMAGE) fail(413, "COURSE_IMAGE_TOO_LARGE");
+  if (!IMAGE_SIGNATURES[input.contentType](data)) fail(400, "INVALID_COURSE_IMAGE");
+  return { contentType: input.contentType, data };
+}
+// The current cover's version for the course row in scope, or null when it has none.
+const imageVersion = (t) =>
+  `(SELECT i.version FROM course_images i WHERE i.school_id=${t}.school_id AND i.course_id=${t}.id AND i.content_type IS NOT NULL) AS image`;
 const courseView = (r, counts = {}) => ({
   id: r.id,
   version: r.version,
   status: r.status,
+  image: r.image ?? null,
   ...r.payload,
   enrolled: Number(counts.enrolled ?? 0),
   completed: Number(counts.completed ?? 0),
 });
-export function createCourseService(pool, { withSchool }) {
+// `files` is the bucket from file-store.js, or null to keep cover photos in the database.
+export function createCourseService(pool, { withSchool, files = null }) {
   const within = (token, s, context, roles, work) =>
     withSchool(
       token,
@@ -42,7 +62,7 @@ export function createCourseService(pool, { withSchool }) {
   async function course(c, s, id, lock = false) {
     const r = (
       await c.query(
-        `SELECT * FROM courses WHERE school_id=$1 AND id=$2${lock ? " FOR UPDATE" : ""}`,
+        `SELECT *,${imageVersion("courses")} FROM courses WHERE school_id=$1 AND id=$2${lock ? " FOR UPDATE OF courses" : ""}`,
         [s, id],
       )
     ).rows[0];
@@ -86,11 +106,84 @@ export function createCourseService(pool, { withSchool }) {
       [s, actor, event, id, details],
     );
   return {
+    // Sets (image) or removes (null) a course's cover photo.
+    async courseImageSave(token, s, context, input) {
+      v.fields(input, ["operationId", "courseId", "image"]);
+      v.uuid(input.operationId);
+      const courseId = v.uuid(input.courseId);
+      const image = courseImage(input.image);
+      const requestHash = createHash("sha256")
+        .update(JSON.stringify({ operationId: input.operationId, courseId, type: image?.contentType ?? null }))
+        .update(image?.data ?? Buffer.alloc(0))
+        .digest("hex");
+      let replaced = null;
+      const result = await within(token, s, context, managers, async (c, actor) => {
+        await c.query("SELECT pg_advisory_xact_lock(hashtextextended($1,911))", [s]);
+        const old = (await c.query("SELECT * FROM course_commands WHERE school_id=$1 AND operation_id=$2", [s, input.operationId])).rows[0];
+        if (old) {
+          if (old.actor_id !== actor || old.request_hash !== requestHash) fail(409, "OPERATION_REUSED");
+          return { ...old.response, replayed: true };
+        }
+        const target = await course(c, s, courseId, true);
+        if (target.status !== "active") fail(409, "COURSE_ARCHIVED");
+        const before = (
+          await c.query("SELECT version,storage_key FROM course_images WHERE school_id=$1 AND course_id=$2 FOR UPDATE", [s, courseId])
+        ).rows[0];
+        const version = (before?.version ?? 0) + 1;
+        // In a bucket the object is named by institution, course and version.
+        const key = image && files ? `schools/${s}/course-images/${courseId}/${version}` : null;
+        if (key) await files.put(key, image.data, image.contentType).catch(() => fail(503, "FILE_STORAGE_UNAVAILABLE"));
+        await c.query(
+          `INSERT INTO course_images(school_id,course_id,version,content_type,size_bytes,data,storage_key,updated_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8)
+           ON CONFLICT(school_id,course_id) DO UPDATE SET version=$3,content_type=$4,size_bytes=$5,data=$6,storage_key=$7,updated_by=$8,updated_at=now()`,
+          [s, courseId, version, image?.contentType ?? null, image?.data.length ?? null, image && !files ? image.data : null, key, actor],
+        );
+        replaced = before?.storage_key ?? null;
+        const response = { courseId, image: image ? version : null };
+        await audit(c, s, actor, "course.image-updated", courseId, {
+          before: target.image ?? null,
+          after: response.image,
+          bytes: image?.data.length ?? 0,
+        });
+        await c.query("INSERT INTO course_commands(school_id,operation_id,actor_id,request_hash,response) VALUES($1,$2,$3,$4,$5)", [
+          s,
+          input.operationId,
+          actor,
+          requestHash,
+          response,
+        ]);
+        return response;
+      });
+      // The previous cover is no longer referenced once the new one is saved.
+      if (replaced && files) await files.remove(replaced).catch(() => {});
+      return result;
+    },
+    // Public: covers may be shown on the school's own pages before anyone signs in.
+    async publicCourseImage(schoolId, courseId) {
+      v.uuid(schoolId);
+      v.uuid(courseId);
+      const image = await transaction(pool, async (c) => {
+        if (!(await c.query("SELECT 1 FROM schools WHERE id=$1 AND status='active'", [schoolId])).rowCount) fail(404, "TENANT_NOT_FOUND");
+        return (
+          await c.query(
+            "SELECT content_type,data,storage_key,version FROM course_images WHERE school_id=$1 AND course_id=$2 AND content_type IS NOT NULL",
+            [schoolId, courseId],
+          )
+        ).rows[0];
+      });
+      if (!image) fail(404, "NOT_FOUND");
+      let data = image.data;
+      if (!data) {
+        if (!files) fail(503, "FILE_STORAGE_UNAVAILABLE");
+        data = await files.get(image.storage_key).catch(() => fail(503, "FILE_STORAGE_UNAVAILABLE"));
+      }
+      return { contentType: image.content_type, data, version: image.version };
+    },
     courses(token, s, context) {
       return within(token, s, context, readers, async (c, _actor, role) => {
         const rows = (
           await c.query(
-            `SELECT c.id,c.version,c.status,c.payload,
+            `SELECT c.id,c.version,c.status,c.payload,${imageVersion("c")},
               (SELECT count(*) FROM course_enrollments e WHERE e.school_id=c.school_id AND e.course_id=c.id AND e.status='active') AS enrolled
             FROM courses c WHERE c.school_id=$1 ORDER BY c.status, lower(c.payload->>'name'), c.id`,
             [s],
@@ -239,7 +332,7 @@ export function createCourseService(pool, { withSchool }) {
           }
           const row = (
             await c.query(
-              "UPDATE courses SET payload=$3,status=$4,version=version+1,updated_at=now() WHERE school_id=$1 AND id=$2 RETURNING id,version,status,payload",
+              `UPDATE courses SET payload=$3,status=$4,version=version+1,updated_at=now() WHERE school_id=$1 AND id=$2 RETURNING id,version,status,payload,${imageVersion("courses")}`,
               [s, subjectId, next, status],
             )
           ).rows[0];

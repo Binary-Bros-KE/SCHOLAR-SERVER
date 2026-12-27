@@ -138,6 +138,22 @@ export function createWebRoutes({
       response.end(image.data);
       return true;
     }
+    // Course cover photos, versioned like the sign-in photo.
+    if (!platform && method === "GET" && path === "/web/public/course-image") {
+      const school = url.searchParams.get("school");
+      if (tenant && tenant.id !== school) fail(403, "TENANT_CONTEXT_MISMATCH");
+      const image = await service.publicCourseImage(school, url.searchParams.get("course"));
+      response.setHeader("Content-Type", image.contentType);
+      response.setHeader("Content-Length", image.data.length);
+      response.setHeader(
+        "Cache-Control",
+        url.searchParams.get("v") === String(image.version) ? "public, max-age=31536000, immutable" : "no-cache",
+      );
+      response.setHeader("Cross-Origin-Resource-Policy", "same-site");
+      response.writeHead(200);
+      response.end(image.data);
+      return true;
+    }
     // Anyone can check a certificate number, e.g. an employer reading a CV.
     if (!platform && method === "GET" && path === "/web/public/certificates") {
       const slug = url.searchParams.get("slug");
@@ -619,6 +635,10 @@ export function createWebRoutes({
     }
     if (method === "GET" && path === "/web/courses") {
       send(200, await service.courses(token, schoolId, context));
+      return true;
+    }
+    if (method === "POST" && path === "/web/courses/image") {
+      send(200, await service.courseImageSave(token, schoolId, context, await readBody(request, 3600000)));
       return true;
     }
     if (method === "GET" && path === "/web/courses/students") {

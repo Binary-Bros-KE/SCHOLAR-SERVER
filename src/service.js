@@ -134,7 +134,7 @@ export function createService(
   return {
     ...createWebService(pool, { withSchool, session, deliver }),
     ...createAppearanceService(pool, { withSchool }),
-    ...createCourseService(pool, { withSchool }),
+    ...createCourseService(pool, { withSchool, files }),
     ...createStudentAdmissionService(pool, { withSchool }),
     ...createApplicationService(pool, { withSchool, mailer: applicationMailer }),
     ...createAdmissionSettingsService(pool, { withSchool, securityKey, mailer: applicationMailer }),
