@@ -420,10 +420,15 @@ test(
         }));
         assert.equal(stored.cookies, "");
         assert.doesNotMatch(stored.values, /csrf|token|session/i);
-        assert.equal(
-          await page.evaluate(async () => ("serviceWorker" in navigator ? (await navigator.serviceWorker.getRegistrations()).length : 0)),
-          0,
-        );
+        // The only service worker is the push one (sw.js), and it caches nothing.
+        const offline = await page.evaluate(async () => ({
+          workers: (await navigator.serviceWorker.getRegistrations()).map((r) =>
+            new URL((r.installing || r.waiting || r.active).scriptURL).pathname,
+          ),
+          caches: await caches.keys(),
+        }));
+        assert.ok(offline.workers.every((w) => w === "/sw.js"), offline.workers.join());
+        assert.deepEqual(offline.caches, []);
         await page.reload();
         await expect(page.getByRole("heading", { name: greeting })).toBeVisible();
         await page.setViewportSize({ width: 390, height: 844 });
