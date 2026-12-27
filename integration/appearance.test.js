@@ -261,6 +261,34 @@ test(
         .rowCount,
       3,
     );
+    // School brand: name, short name and logo from System > Institution, logo served publicly by version.
+    assert.equal((await (await api()).json()).brand, null);
+    const profile = {
+      name: "Appearance A College", shortName: "AppA", abbreviation: "APA",
+      location: { address: "", city: "", country: "" }, owner: { name: "", phone: "", email: "" },
+      logo: "data:image/png;base64," + png.toString("base64"), favicon: "",
+    };
+    const saveProfile = await fetch(
+      base + "/web/institution/commands?" + new URLSearchParams({ schoolId: a.schoolId, workspace: "admin", legacy: "true" }),
+      {
+        method: "POST",
+        headers: { Origin: origin, Cookie: owner.cookie, "Content-Type": "application/json", "X-Scholar-CSRF": owner.csrf },
+        body: JSON.stringify({ operationId: randomUUID(), version: 0, profile }),
+      },
+    );
+    assert.equal(saveProfile.status, 200);
+    const brand = (await (await api()).json()).brand;
+    assert.deepEqual(brand, { version: 1, name: "Appearance A College", shortName: "AppA", logo: true, favicon: false });
+    assert.deepEqual((await service.tenantResolve(slug)).appearance.brand, brand);
+    const brandImage = (kind, s = a.schoolId) =>
+      fetch(base + "/web/public/brand-image?" + new URLSearchParams({ school: s, kind, v: "1" }));
+    const logo = await brandImage("logo");
+    assert.equal(logo.status, 200);
+    assert.equal(logo.headers.get("content-type"), "image/png");
+    assert.deepEqual(Buffer.from(await logo.arrayBuffer()), png);
+    assert.equal((await brandImage("favicon")).status, 404);
+    assert.equal((await brandImage("logo", b.schoolId)).status, 404);
+    assert.equal((await brandImage("payload")).status, 400);
     await t.test(
       "live preview, reset on navigation, save, fonts, mobile and inherited themes",
       { skip: process.env.SCHOLAR_APPEARANCE_E2E !== "1" },

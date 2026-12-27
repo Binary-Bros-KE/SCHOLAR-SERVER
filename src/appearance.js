@@ -187,5 +187,21 @@ export function createAppearanceService(pool, { withSchool }) {
         return { contentType: image.content_type, data: image.data, version: image.version };
       });
     },
+    // Public: the school's logo or favicon from System > Institution, shown before sign-in too.
+    publicBrandImage(schoolId, kind) {
+      v.uuid(schoolId);
+      if (!["logo", "favicon"].includes(kind)) fail(400, "INVALID_INPUT");
+      return transaction(pool, async (c) => {
+        const school = (await c.query("SELECT id FROM schools WHERE id=$1 AND status='active'", [schoolId])).rows[0];
+        if (!school) fail(404, "TENANT_NOT_FOUND");
+        const row = (
+          await c.query("SELECT version,payload->>$2 AS image FROM institution_profiles WHERE school_id=$1", [school.id, kind])
+        ).rows[0];
+        // Stored as validated data URLs (PNG, JPEG or WebP only).
+        const m = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/]+={0,2})$/.exec(row?.image ?? "");
+        if (!m) fail(404, "NOT_FOUND");
+        return { contentType: m[1], data: Buffer.from(m[2], "base64"), version: row.version };
+      });
+    },
   };
 }

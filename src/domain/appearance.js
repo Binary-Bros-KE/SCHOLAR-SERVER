@@ -41,9 +41,20 @@ export async function appearanceRecord(c, s) {
       [s],
     )
   ).rows[0];
+  // The school's own name, short name, logo and favicon (from System > Institution), so the
+  // sign-in page and sidebar can show them. Images are served separately by version.
+  const brand = (
+    await c.query(
+      "SELECT version,payload->>'name' AS name,payload->>'shortName' AS short_name,COALESCE(payload->>'logo','')<>'' AS logo,COALESCE(payload->>'favicon','')<>'' AS favicon FROM institution_profiles WHERE school_id=$1",
+      [s],
+    )
+  ).rows[0];
   return {
     version: r?.version ?? 0,
     theme: r?.payload ?? DEFAULT_APPEARANCE,
+    brand: brand
+      ? { version: brand.version, name: brand.name ?? "", shortName: brand.short_name ?? "", logo: brand.logo, favicon: brand.favicon }
+      : null,
     // Version of the school's own sign-in photo, or null for the default.
     signInImage: image?.version ?? null,
   };

@@ -122,6 +122,22 @@ export function createWebRoutes({
       response.end(image.data);
       return true;
     }
+    // School logo and favicon, versioned by the institution profile like the sign-in photo.
+    if (!platform && method === "GET" && path === "/web/public/brand-image") {
+      const school = url.searchParams.get("school");
+      if (tenant && tenant.id !== school) fail(403, "TENANT_CONTEXT_MISMATCH");
+      const image = await service.publicBrandImage(school, url.searchParams.get("kind"));
+      response.setHeader("Content-Type", image.contentType);
+      response.setHeader("Content-Length", image.data.length);
+      response.setHeader(
+        "Cache-Control",
+        url.searchParams.get("v") === String(image.version) ? "public, max-age=31536000, immutable" : "no-cache",
+      );
+      response.setHeader("Cross-Origin-Resource-Policy", "same-site");
+      response.writeHead(200);
+      response.end(image.data);
+      return true;
+    }
     // Anyone can check a certificate number, e.g. an employer reading a CV.
     if (!platform && method === "GET" && path === "/web/public/certificates") {
       const slug = url.searchParams.get("slug");
