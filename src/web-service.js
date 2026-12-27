@@ -8,6 +8,48 @@ import { authorizeWebAdmin } from "./web-context.js";
 import { appearanceRecord } from "./domain/appearance.js";
 export function createWebService(pool, { session, withSchool, deliver }) {
   return {
+    async webAccess(token, schoolId, input) {
+      v.fields(input, ["workspace", "legacy"]);
+      if (
+        typeof input.legacy !== "boolean" ||
+        !["admin", "tutor", "student"].includes(input.workspace)
+      )
+        fail(400, "INVALID_WORKSPACE");
+      return withSchool(
+        token,
+        schoolId,
+        false,
+        async (c, user, m) => {
+          if (
+            !(
+              await c.query(
+                "SELECT 1 FROM browser_sessions WHERE token_hash=$1 AND audience='tenant'",
+                [hashToken(token)],
+              )
+            ).rowCount
+          )
+            fail(401, "UNAUTHORIZED");
+          if (input.legacy) {
+            if (
+              input.workspace !== "admin" ||
+              m.role !== "owner" ||
+              !m.legacy_access
+            )
+              fail(403, "WORKSPACE_FORBIDDEN");
+          } else if (
+            !(
+              await c.query(
+                "SELECT 1 FROM workspace_assignments WHERE school_id=$1 AND user_id=$2 AND workspace=$3",
+                [schoolId, user.user_id, input.workspace],
+              )
+            ).rowCount
+          )
+            fail(403, "WORKSPACE_FORBIDDEN");
+          return { allowed: true, checkedAt: new Date().toISOString() };
+        },
+        true,
+      );
+    },
     async webIssueRecovery(token, schoolId, context, input) {
       v.fields(input, ["email", "reason"]);
       const email = v.email(input.email),
@@ -225,11 +267,13 @@ export function createWebService(pool, { session, withSchool, deliver }) {
               workspace: "admin",
               role: "super_admin",
               scopeIds: [],
+              tabs: null,
             };
           } else {
             const row = (
               await c.query(
-                "SELECT role,scope_ids FROM workspace_assignments WHERE school_id=$1 AND user_id=$2 AND workspace=$3",
+                // The named staff role (or the built-in one for its level) decides which tabs show.
+                "SELECT a.role,a.scope_ids,r.name AS role_name,CASE WHEN r.key='super_admin' THEN NULL ELSE r.tabs END AS tabs FROM workspace_assignments a LEFT JOIN staff_roles r ON r.school_id=a.school_id AND (r.id=a.staff_role_id OR (a.staff_role_id IS NULL AND r.key=a.role)) WHERE a.school_id=$1 AND a.user_id=$2 AND a.workspace=$3 LIMIT 1",
                 [schoolId, user.user_id, input.workspace],
               )
             ).rows[0];
@@ -238,6 +282,8 @@ export function createWebService(pool, { session, withSchool, deliver }) {
               workspace: input.workspace,
               role: row.role,
               scopeIds: row.scope_ids,
+              tabs: row.tabs ?? null,
+              roleName: row.role_name ?? null,
             };
           }
           const source = (
@@ -269,6 +315,10 @@ export function createWebService(pool, { session, withSchool, deliver }) {
             role: assignment.role,
             actions: permitted,
             legacy: input.legacy,
+            // Sidebar tabs this person may see; null means every tab their access level allows.
+            // Tabs only hide pages: data shown elsewhere (the dashboard, say) is not filtered by them.
+            tabs: assignment.tabs ?? null,
+            roleName: assignment.roleName ?? null,
           };
           // Send bounded, purpose-specific online projections, never the institution's replication database.
           const studentRows = students.map((r) => ({

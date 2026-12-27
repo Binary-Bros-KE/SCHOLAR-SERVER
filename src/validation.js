@@ -11,7 +11,16 @@ export function email(value) {
   return normalized;
 }
 
+// Institution users may pick any password of 5 or more characters, PINs included.
 export function password(value) {
+  if (typeof value !== 'string' || value.length < 5 || Buffer.byteLength(value, 'utf8') > 1024) {
+    fail(400, 'PASSWORD_TOO_SHORT');
+  }
+  return value;
+}
+
+// Platform operators can reach every institution, so their passwords stay long.
+export function operatorPassword(value) {
   if (typeof value !== 'string' || value.length < 12 || Buffer.byteLength(value, 'utf8') > 1024) {
     fail(400, 'PASSWORD_REQUIRES_12_CHARACTERS');
   }

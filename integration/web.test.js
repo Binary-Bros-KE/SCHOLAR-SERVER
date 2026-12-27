@@ -10,6 +10,7 @@ import { createServer } from "node:net";
 import { spawn } from "node:child_process";
 import { resolve } from "node:path";
 import { mkdir } from "node:fs/promises";
+import { members } from "./member-fixture.js";
 
 async function freePort() {
   const server = createServer();
@@ -90,11 +91,11 @@ test(
       active: true,
     });
     async function member(email, assignment) {
-      const invite = await service.inviteWorkspace(owner, s, {
+      const invite = await members(pool).inviteWorkspace(owner, s, {
         email,
         assignment,
       });
-      return service.acceptInvitation({
+      return members(pool).acceptInvitation({
         invitationToken: invite.invitationToken,
         name: email.split("@")[0],
         password,
@@ -110,7 +111,16 @@ test(
       role: "student",
       scopeIds: [studentA],
     });
-    await service.assignWorkspace(owner, s, tutor.userId, {
+    // Each person has one dashboard: a tutor cannot also hold an admin workspace.
+    await assert.rejects(
+      service.assignWorkspace(owner, s, tutor.userId, {
+        workspace: "admin",
+        role: "auditor",
+        scopeIds: [],
+      }),
+      { code: "LOGIN_IS_STAFF" },
+    );
+    await member("auditor@web.test", {
       workspace: "admin",
       role: "auditor",
       scopeIds: [],
@@ -262,7 +272,7 @@ test(
           403,
         );
         const auditor = await (
-          await workspace(b.cookie, "admin", false)
+          await workspace((await login("auditor@web.test")).cookie, "admin", false)
         ).json();
         assert.equal(auditor.students.length, 0);
         assert.equal(
@@ -485,7 +495,7 @@ test(
         await page
           .getByRole("button", { name: "Sign in", exact: true })
           .click();
-        await page.getByRole("button", { name: /Tutor workspace/ }).click();
+        // Tutors land on their only dashboard; there is no workspace choice.
         await expect(
           page.getByText("Alicia Learner", { exact: true }),
         ).toBeVisible();
@@ -493,8 +503,19 @@ test(
           await page.getByText("Brian Learner", { exact: true }).count(),
           0,
         );
-        await page.getByRole("button", { name: "Switch workspace" }).click();
-        await page.getByRole("button", { name: /Admin workspace/ }).click();
+        assert.equal(
+          await page.getByRole("button", { name: "Switch workspace" }).count(),
+          0,
+        );
+        await page.getByRole("button", { name: "Toggle navigation" }).click();
+        await page
+          .getByRole("button", { name: "Sign out", exact: true })
+          .click();
+        await page.getByLabel("Email address").fill("auditor@web.test");
+        await page.getByLabel("Password", { exact: true }).fill(password);
+        await page
+          .getByRole("button", { name: "Sign in", exact: true })
+          .click();
         await expect(
           page.getByText("No student records to show"),
         ).toBeVisible();

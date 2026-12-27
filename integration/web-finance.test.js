@@ -9,6 +9,7 @@ import { spawn } from "node:child_process";
 import { resolve } from "node:path";
 import { mkdir } from "node:fs/promises";
 import { createServer } from "node:net";
+import { members } from "./member-fixture.js";
 test(
   "finance preserves exact balances, tenant boundaries and immutable journal history",
   { timeout: 300000 },
@@ -335,107 +336,6 @@ test(
     ) =>
       ok(await api(auth, school, "/web/finance/student/" + person.id, extra));
     let accountant, auditor, registrar;
-    const queue = async (name, auth = ownerA, extra = {}) =>
-      ok(
-        await api(auth, s, "/web/work-queues", {
-          ...extra,
-          query: { queue: name, ...extra.query },
-        }),
-      );
-    await t.test(
-      "work queues are tenant scoped, filter by current work and reject invalid selectors",
-      async () => {
-        const q = await queue("billing");
-        assert.equal(q.total, "2");
-        assert.equal(
-          q.records.some((x) => x.registration_id === first.registrationId),
-          true,
-        );
-        assert.equal((await queue("registration")).total, "2");
-        assert.equal((await queue("overdue")).total, "0");
-        assert.equal((await api(ownerB, s, "/web/work-queues")).status, 403);
-        assert.equal(
-          (
-            await ok(
-              await api(ownerB, b.schoolId, "/web/work-queues", {
-                query: { queue: "billing" },
-              }),
-            )
-          ).total,
-          "0",
-        );
-        for (const query of [
-          { queue: "bad" },
-          { queue: "billing", after: "bad" },
-          { queue: "billing", status: "accepted" },
-        ])
-          assert.equal(
-            (await api(ownerA, s, "/web/work-queues", { query })).status,
-            400,
-          );
-        try {
-          await pool.query(
-            "UPDATE schools SET status='suspended' WHERE id=$1",
-            [s],
-          );
-          assert.equal((await api(ownerA, s, "/web/work-queues")).status, 423);
-          await pool.query(
-            "UPDATE schools SET status='active',subscription_required=true WHERE id=$1",
-            [s],
-          );
-          assert.equal((await api(ownerA, s, "/web/work-queues")).status, 423);
-        } finally {
-          await pool.query(
-            "UPDATE schools SET status='active',subscription_required=false WHERE id=$1",
-            [s],
-          );
-        }
-      },
-    );
-    const journey = async (auth = ownerA, extra = {}) =>
-      ok(
-        await api(auth, s, "/web/journey", {
-          query: { kind: "student", id: first.id },
-          ...extra,
-        }),
-      );
-    await t.test(
-      "student journey follows the admitted registration before fees exist and rejects foreign selectors",
-      async () => {
-        const j = await journey();
-        assert.equal(j.student.id, first.id);
-        assert.equal(j.selectedRegistration.id, first.registrationId);
-        assert.equal(j.selectedRegistration.status, "pending_registration");
-        assert.equal(j.billing.matchingFees, "0");
-        assert.equal(j.billing.issuedInvoices, "0");
-        assert.equal((await api(ownerB, s, "/web/journey")).status, 403);
-        assert.equal(
-          (
-            await api(ownerB, b.schoolId, "/web/journey", {
-              query: { kind: "student", id: first.id },
-            })
-          ).status,
-          404,
-        );
-        assert.equal(
-          (
-            await api(ownerA, s, "/web/journey", {
-              query: {
-                kind: "student",
-                id: first.id,
-                registrationId: second.registrationId,
-              },
-            })
-          ).status,
-          404,
-        );
-        assert.equal(
-          (await api(ownerA, s, "/web/journey", { query: { kind: "invalid" } }))
-            .status,
-          400,
-        );
-      },
-    );
     const feeId = randomUUID(),
       feePayload = {
         name: "Semester fees",
@@ -463,7 +363,7 @@ test(
         ]) {
           const email = role + "@finance.test",
             workspace = ["tutor", "student"].includes(role) ? role : "admin";
-          const invite = await service.inviteWorkspace(token, s, {
+          const invite = await members(pool).inviteWorkspace(token, s, {
             email,
             assignment: {
               workspace,
@@ -471,85 +371,13 @@ test(
               scopeIds: role === "student" ? [first.id] : [],
             },
           });
-          await service.acceptInvitation({
+          await members(pool).acceptInvitation({
             invitationToken: invite.invitationToken,
             name: role,
             password,
           });
           const auth = await login(email);
-          const permitted = ["accountant", "registrar"].includes(role);
-          assert.equal(
-            (
-              await api(auth, s, "/web/work-queues", {
-                legacy: false,
-                workspace,
-              })
-            ).status,
-            permitted ? 200 : 403,
-          );
-          if (permitted) {
-            const q = await ok(
-              await api(auth, s, "/web/work-queues", { legacy: false }),
-            );
-            assert.deepEqual(
-              q.queues.map((x) => x.id),
-              role === "accountant"
-                ? ["billing", "overdue"]
-                : ["admissions", "registration"],
-            );
-            assert.equal(
-              (
-                await api(auth, s, "/web/work-queues", {
-                  legacy: false,
-                  query: {
-                    queue: role === "accountant" ? "admissions" : "overdue",
-                  },
-                })
-              ).status,
-              403,
-            );
-            if (role === "registrar")
-              assert.equal(
-                JSON.stringify(q).includes("outstanding_minor"),
-                false,
-              );
-          }
-          assert.equal(
-            (
-              await api(auth, s, "/web/journey", {
-                legacy: false,
-                workspace,
-                query: { kind: "student", id: first.id },
-              })
-            ).status,
-            permitted ? 200 : 403,
-          );
-          if (role === "accountant") {
-            assert.equal(
-              (
-                await api(auth, s, "/web/journey", {
-                  legacy: false,
-                  query: { kind: "application" },
-                })
-              ).status,
-              403,
-            );
-            const j = await journey(auth, { legacy: false });
-            assert.equal(j.application, null);
-            assert.equal(j.capabilities.admissions, false);
-          }
-          assert.equal(
-            (await api(auth, s, "/web/reports", { legacy: false, workspace }))
-              .status,
-            ["accountant", "auditor", "registrar"].includes(role) ? 200 : 403,
-          );
-          if (role === "registrar") {
-            registrar = auth;
-            const j = await journey(auth, { legacy: false });
-            assert.equal(j.billing, null);
-            assert.equal(j.capabilities.finance, false);
-            assert.equal(JSON.stringify(j).includes("invoicedMinor"), false);
-          }
+          if (role === "registrar") registrar = auth;
           assert.equal(
             (await api(auth, s, "/web/finance", { legacy: false })).status,
             ["accountant", "auditor"].includes(role) ? 200 : 403,
@@ -645,63 +473,6 @@ test(
     );
     let invoice, payment;
     await t.test(
-      "journey matches the selected program and entry period and retains current-role restrictions",
-      async () => {
-        assert.equal((await journey()).billing.matchingFees, "1");
-        const original = (
-          await pool.query(
-            "SELECT payload FROM academic_entities WHERE school_id=$1 AND id=$2",
-            [s, ids.year],
-          )
-        ).rows[0].payload;
-        try {
-          await pool.query(
-            'UPDATE academic_entities SET payload=payload||\'{"status":"closed"}\'::jsonb WHERE school_id=$1 AND id=$2',
-            [s, ids.year],
-          );
-          assert.equal((await journey()).billing.matchingFees, "0");
-        } finally {
-          await pool.query(
-            "UPDATE academic_entities SET payload=$3 WHERE school_id=$1 AND id=$2",
-            [s, ids.year, original],
-          );
-        }
-        const j = await journey(registrar, { legacy: false });
-        assert.equal(j.billing, null);
-        const before = (
-          await pool.query(
-            "SELECT role FROM workspace_assignments WHERE school_id=$1 AND workspace='admin' AND user_id=(SELECT id FROM users WHERE email='accountant@finance.test')",
-            [s],
-          )
-        ).rows[0].role;
-        try {
-          await pool.query(
-            "UPDATE workspace_assignments SET role='reception' WHERE school_id=$1 AND workspace='admin' AND user_id=(SELECT id FROM users WHERE email='accountant@finance.test')",
-            [s],
-          );
-          assert.equal(
-            (await api(accountant, s, "/web/work-queues", { legacy: false }))
-              .status,
-            403,
-          );
-          assert.equal(
-            (
-              await api(accountant, s, "/web/journey", {
-                legacy: false,
-                query: { kind: "student", id: first.id },
-              })
-            ).status,
-            403,
-          );
-        } finally {
-          await pool.query(
-            "UPDATE workspace_assignments SET role=$2 WHERE school_id=$1 AND workspace='admin' AND user_id=(SELECT id FROM users WHERE email='accountant@finance.test')",
-            [s, before],
-          );
-        }
-      },
-    );
-    await t.test(
       "duplicate-safe billing and receipts preserve exact cents and server numbers",
       async () => {
         const input = {
@@ -721,15 +492,9 @@ test(
         ]);
         assert.deepEqual(responses.map((x) => x.status).sort(), [200, 409]);
         invoice = (await account()).invoices[0];
-        assert.equal(
-          (await queue("billing")).records.some(
-            (x) => x.registration_id === first.registrationId,
-          ),
-          false,
-        );
         assert.equal(invoice.amount_minor, "10015");
-        assert.equal((await journey()).billing.invoicedMinor, "10015");
-        assert.equal((await journey()).billing.outstandingMinor, "10015");
+        assert.equal((await account()).summary.invoiced, "10015");
+        assert.equal((await account()).summary.outstanding, "10015");
         assert.match(invoice.number, new RegExp("^INV-" + year + "-000001$"));
         const body = {
           operationId: randomUUID(),
@@ -754,6 +519,17 @@ test(
         assert.equal(payment.paid_on, start);
         assert.match(payment.number, new RegExp("^RCP-" + year + "-000001$"));
         assert.equal(payment.reference, "ABC123");
+        // Every payment is also listed in Finance → Transactions as money in (once, despite the retry below).
+        const txnOf = async () =>
+          (
+            await pool.query(
+              "SELECT direction,category,amount_minor::text AS amount,payment_method,reference,status,cancel_reason FROM transactions WHERE school_id=$1 AND source='finance-payment' AND source_id=$2",
+              [s, payment.id],
+            )
+          ).rows;
+        assert.deepEqual(await txnOf(), [
+          { direction: "in", category: "fee", amount: "15000", payment_method: "Mobile money", reference: "ABC123", status: "completed", cancel_reason: null },
+        ]);
         assert.deepEqual(
           await ok(
             await api(accountant, s, "/web/finance/commands", {
@@ -798,84 +574,6 @@ test(
         assert.equal(d.statement.at(-1).balance_minor, "-4985");
       },
     );
-    const agedQueue = async () => {
-      const {
-        rows: [original],
-      } = await pool.query(
-        "SELECT payload FROM finance_invoices WHERE school_id=$1 AND id=$2",
-        [s, invoice.id],
-      );
-      try {
-        await pool.query(
-          "UPDATE finance_invoices SET payload=jsonb_set(payload,'{dueOn}',to_jsonb(to_char((now() AT TIME ZONE 'Africa/Nairobi')::date-1,'YYYY-MM-DD'))) WHERE school_id=$1 AND id=$2",
-          [s, invoice.id],
-        );
-        return await queue("overdue", accountant, {
-          legacy: false,
-          query: { search: invoice.number },
-        });
-      } finally {
-        await pool.query(
-          "UPDATE finance_invoices SET payload=$3 WHERE school_id=$1 AND id=$2",
-          [s, invoice.id, original.payload],
-        );
-      }
-    };
-    await t.test(
-      "overdue uses the Nairobi due-date boundary and unpaid allocation balance, including inactive students",
-      async () => {
-        const original = (
-          await pool.query(
-            "SELECT payload FROM finance_invoices WHERE school_id=$1 AND id=$2",
-            [s, invoice.id],
-          )
-        ).rows[0].payload;
-        try {
-          await pool.query(
-            "UPDATE finance_invoices SET payload=jsonb_set(payload,'{dueOn}',to_jsonb(to_char(now() AT TIME ZONE 'Africa/Nairobi','YYYY-MM-DD'))) WHERE school_id=$1 AND id=$2",
-            [s, invoice.id],
-          );
-          assert.equal(
-            (
-              await queue("overdue", ownerA, {
-                query: { search: invoice.number },
-              })
-            ).total,
-            "0",
-          );
-        } finally {
-          await pool.query(
-            "UPDATE finance_invoices SET payload=$3 WHERE school_id=$1 AND id=$2",
-            [s, invoice.id, original],
-          );
-        }
-        const q = await agedQueue();
-        assert.equal(q.total, "1");
-        assert.equal(q.records[0].outstanding_minor, "10015");
-        // The existing unallocated receipt must not settle the invoice.
-        assert.equal((await account()).summary.unallocated, "15000");
-        try {
-          await pool.query(
-            "UPDATE sync_records SET payload=jsonb_set(payload,'{active}','false') WHERE school_id=$1 AND entity_type='student' AND entity_id=$2",
-            [s, first.id],
-          );
-          await pool.query(
-            "UPDATE student_program_registrations SET status='withdrawn' WHERE school_id=$1 AND id=$2",
-            [s, first.registrationId],
-          );
-          assert.equal((await agedQueue()).total, "1");
-        } finally {
-          await pool.query(
-            "UPDATE sync_records SET payload=jsonb_set(payload,'{active}','true') WHERE school_id=$1 AND entity_type='student' AND entity_id=$2",
-            [s, first.id],
-          );
-          await pool.query(
-            "UPDATE student_program_registrations SET status='pending_registration' WHERE school_id=$1 AND id=$2",
-            [s, first.registrationId],
-          );
-        }
-      },
-    );
     let allocation;
     await t.test(
       "allocation is concurrency-safe, cannot cross students, and does not alter control balance",
@@ -900,9 +598,7 @@ test(
         let d = await account();
         allocation = d.allocations[0];
         assert.equal(d.summary.outstanding, "0");
-        assert.equal((await journey()).billing.outstandingMinor, "0");
-        assert.equal((await journey()).billing.allocatedMinor, "10015");
-        assert.equal((await agedQueue()).total, "0");
+        assert.equal(d.summary.allocated, "10015");
         assert.equal(d.summary.unallocated, "4985");
         assert.equal(d.summary.balance, "-4985");
         assert.equal(d.statement.length, 2);
@@ -977,7 +673,6 @@ test(
         assert.equal(d.summary.outstanding, "10015");
         assert.equal(d.summary.unallocated, "15000");
         assert.equal(d.allocations[0].status, "voided");
-        assert.equal((await agedQueue()).records[0].outstanding_minor, "10015");
       },
     );
     await t.test(
@@ -993,6 +688,11 @@ test(
         d = await account();
         assert.equal(d.summary.balance, "10015");
         assert.equal(d.payments[0].status, "reversed");
+        // Reversing the payment cancels its transaction, which stays listed.
+        const txn = (
+          await pool.query("SELECT status,cancel_reason FROM transactions WHERE school_id=$1 AND source='finance-payment' AND source_id=$2", [s, payment.id])
+        ).rows;
+        assert.deepEqual(txn, [{ status: "cancelled", cancel_reason: "Payment reversed: Receipt entered against wrong payment" }]);
         await ok(
           await finance("invoice.reverse", invoice.id, {
             version: d.invoices[0].version,
@@ -1001,15 +701,8 @@ test(
         );
         d = await account();
         assert.equal(d.summary.balance, "0");
-        assert.equal((await journey()).billing.issuedInvoices, "0");
-        assert.equal((await journey()).billing.invoicedMinor, "0");
-        assert.equal((await agedQueue()).total, "0");
-        assert.equal(
-          (await queue("billing")).records.some(
-            (x) => x.registration_id === first.registrationId,
-          ),
-          true,
-        );
+        assert.equal(d.invoices.filter((x) => x.status === "issued").length, 0);
+        assert.equal(d.summary.invoiced, "0");
         assert.equal(d.summary.outstanding, "0");
         assert.equal(d.statement.length, 4);
         assert.equal(
@@ -1564,58 +1257,6 @@ test(
           BigInt(control),
         );
         assert.equal(report.ledger_difference_minor, "0");
-      },
-    );
-    await t.test(
-      "institution reports use live allocations and enrollment while keeping academic and financial scopes separate",
-      async () => {
-        const report = async (kind, query = {}) =>
-          ok(
-            await api(ownerA, s, "/web/reports", { query: { kind, ...query } }),
-          );
-        const debt = await report("debt"),
-          credit = await report("credit"),
-          enrollment = await report("enrollment");
-        const totals = await (
-          await api(ownerA, s, "/web/operations/report")
-        ).json();
-        assert.equal(debt.remainingMinor, totals.outstanding_minor);
-        assert.equal(credit.remainingMinor, totals.unallocated_minor);
-        assert.equal(debt.reconciliation.controlDifference, "0");
-        assert.equal(debt.reconciliation.ledger_difference, "0");
-        assert.equal(debt.reconciliation.unbalanced_journals, "0");
-        assert.equal(debt.reconciliation.invalid_allocations, "0");
-        assert.equal(enrollment.reconciliation, null);
-        assert.ok(
-          enrollment.records.some((x) => x.id === first.registrationId),
-        );
-        assert.ok(enrollment.records.every((x) => x.amountMinor === null));
-        for (const row of debt.records) {
-          assert.ok(BigInt(row.remainingMinor) > 0n);
-          assert.ok(row.overdueDays >= 0);
-        }
-        const overdue = await report("debt", { status: "overdue" });
-        assert.ok(overdue.records.every((x) => x.dueOn < overdue.schoolDay));
-        const today = await report("debt", { status: "current" });
-        assert.ok(today.records.every((x) => x.dueOn >= today.schoolDay));
-        assert.equal(
-          (
-            await api(registrar, s, "/web/reports", {
-              legacy: false,
-              query: { kind: "debt" },
-            })
-          ).status,
-          403,
-        );
-        assert.equal(
-          (
-            await api(accountant, s, "/web/reports", {
-              legacy: false,
-              query: { kind: "enrollment" },
-            })
-          ).status,
-          403,
-        );
       },
     );
     await t.test(

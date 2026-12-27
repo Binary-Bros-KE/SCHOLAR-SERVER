@@ -106,7 +106,15 @@ export function createTenantService(pool, { operator }) {
         await operator(c, token);
         const row = (await c.query(select + " WHERE s.id=$1", [id])).rows[0];
         if (!row) fail(404, "NOT_FOUND");
-        return row;
+        return {
+          ...row,
+          licence_key: (
+            await c.query(
+              "SELECT licence_key FROM tenant_licences WHERE school_id=$1",
+              [id],
+            )
+          ).rows[0]?.licence_key,
+        };
       });
     },
     tenantCommand(token, input) {

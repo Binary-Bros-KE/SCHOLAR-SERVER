@@ -8,6 +8,7 @@ import { createService } from "../src/service.js";
 import { createOfflineSigner } from "../src/offline-signer.js";
 import { createApp } from "../src/app.js";
 import { openLocalStore } from "../test-support/database-sqlite/src/index.js";
+import { members } from "./member-fixture.js";
 import {
   createCloudAccount,
   createHttpTransport,
@@ -84,12 +85,12 @@ test(
       b = device("attendance-b");
     await a.connect();
     await a.account.sync();
-    const invitation = await service.invite(
+    const invitation = await members(pool).invite(
       a.vault.read().accessToken,
       school.schoolId,
       { email: "staff@attendance.test", role: "staff" },
     );
-    await service.acceptInvitation({
+    await members(pool).acceptInvitation({
       invitationToken: invitation.invitationToken,
       name: "Attendance staff",
       password,

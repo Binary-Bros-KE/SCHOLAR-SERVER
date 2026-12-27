@@ -1,9 +1,22 @@
-import { createAppearanceService } from './appearance.js';
-import { createCompletionService } from "./completion.js";
-import { createGradingService } from "./grading.js";
-import { createAcademicRecordService } from "./academic-records.js";
-import { createProgressionService } from "./progression.js";
-import { createInstitutionReportService } from "./institution-reports.js";
+import { createAppearanceService } from "./appearance.js";
+import { createCourseService } from "./courses.js";
+import { createStudentAdmissionService } from "./student-admissions.js";
+import { createApplicationService } from "./applications.js";
+import { createInstitutionService } from "./institution.js";
+import { createAdmissionSettingsService } from "./application-settings.js";
+import { createStudentDirectoryService } from "./student-directory.js";
+import { createStaffService } from "./staff.js";
+import { createCohortService } from "./cohorts.js";
+import { createClassroomService } from "./classroom.js";
+import { createProfileService } from "./profile.js";
+import { createFeeService } from "./fees.js";
+import { createGraduationService } from "./graduations.js";
+import { createInsightService } from "./insights.js";
+import { createNotificationService } from "./notifications.js";
+import { createStudentDocumentService } from "./student-documents.js";
+import { createPaymentMethodService } from "./payment-methods.js";
+import { createTransactionService } from "./transactions.js";
+import { createApplicationMailer } from "./application-mail.js";
 import { randomUUID, randomBytes } from "node:crypto";
 import { transaction } from "./database.js";
 import {
@@ -28,9 +41,6 @@ import { createOperationsService } from "./operations.js";
 import { createPlatformService } from "./platform.js";
 import { requireSubscription } from "./subscriptions.js";
 import { createLicenceService } from "./platform-billing.js";
-import { createInstitutionSetupService } from "./institution-setup.js";
-import { createStudentJourneyService } from "./student-journey.js";
-import { createWorkQueueService } from "./work-queues.js";
 import { createAccountSecurity, accountDelivery } from "./account-security.js";
 
 const administrators = ["owner", "admin"];
@@ -67,9 +77,10 @@ async function session(client, accessToken) {
 
 export function createService(
   pool,
-  { offlineSigner, securityKey = randomBytes(32) } = {},
+  { offlineSigner, securityKey = randomBytes(32), production = false } = {},
 ) {
   const deliver = accountDelivery(securityKey);
+  const applicationMailer = createApplicationMailer(pool, { securityKey, production });
   async function withSchool(
     accessToken,
     schoolId,
@@ -85,12 +96,13 @@ export function createService(
         [schoolId],
       );
       const { rows } = await client.query(
-        `SELECT m.role, m.legacy_access, m.access_revision, s.id, s.name, COALESCE(to_jsonb(s)->>'status','active') AS tenant_status FROM memberships m JOIN schools s ON s.id = m.school_id
+        `SELECT m.role, m.legacy_access, m.access_revision, s.id, s.name, COALESCE(to_jsonb(s)->>'status','active') AS tenant_status, EXISTS(SELECT 1 FROM tenant_licences l WHERE l.school_id=s.id) AS licensed FROM memberships m JOIN schools s ON s.id = m.school_id
         WHERE m.school_id = $1 AND m.user_id = $2 AND m.active = true FOR SHARE OF m`,
         [schoolId, user.user_id],
       );
       if (!rows[0]) fail(403, "FORBIDDEN");
       if (rows[0].tenant_status !== "active") fail(423, "TENANT_SUSPENDED");
+      if (!rows[0].licensed) fail(423, "TENANT_LICENCE_INVALID");
       // Row-level security: the rest of this transaction only sees this institution's rows.
       await client.query("SELECT set_config('app.school_id',$1,true)", [
         schoolId,
@@ -118,21 +130,31 @@ export function createService(
 
   return {
     ...createWebService(pool, { withSchool, session, deliver }),
-    ...createAppearanceService(pool, {withSchool}),
+    ...createAppearanceService(pool, { withSchool }),
+    ...createCourseService(pool, { withSchool }),
+    ...createStudentAdmissionService(pool, { withSchool }),
+    ...createApplicationService(pool, { withSchool, mailer: applicationMailer }),
+    ...createAdmissionSettingsService(pool, { withSchool, securityKey, mailer: applicationMailer }),
+    applicationMailer,
+    ...createStudentDirectoryService(pool, { withSchool }),
+    ...createStaffService(pool, { withSchool }),
+    ...createCohortService(pool, { withSchool }),
+    ...createClassroomService(pool, { withSchool }),
+    ...createProfileService(pool, { withSchool }),
+    ...createFeeService(pool, { withSchool }),
+    ...createGraduationService(pool, { withSchool }),
+    ...createInsightService(pool, { withSchool }),
+    ...createNotificationService(pool, { withSchool }),
+    ...createStudentDocumentService(pool, { withSchool }),
+    ...createPaymentMethodService(pool, { withSchool }),
+    ...createTransactionService(pool, { withSchool }),
+    ...createInstitutionService(pool, { withSchool }),
     ...createRegistrationService(pool, { withSchool }),
-    ...createProgressionService(pool, { withSchool }),
-    ...createAcademicRecordService(pool, { withSchool }),
-    ...createGradingService(pool, { withSchool }),
-    ...createCompletionService(pool, { withSchool }),
     ...createFinanceService(pool, { withSchool }),
     ...createTeachingService(pool, { withSchool }),
-    ...createStudentAccessService(pool, { withSchool, deliver }),
+    ...createStudentAccessService(pool, { withSchool }),
     ...createOperationsService(pool, { withSchool }),
-    ...createInstitutionReportService(pool, { withSchool }),
-    ...createInstitutionSetupService(pool, { withSchool }),
-    ...createStudentJourneyService(pool, { withSchool }),
-    ...createWorkQueueService(pool, { withSchool }),
-    ...createPlatformService(pool, { session, deliver }),
+    ...createPlatformService(pool, { session }),
     ...createAccountSecurity(pool, { session, securityKey, deliver }),
     ...createLicenceService(pool, { session }),
     ...createWorkspaceService(pool, {
@@ -141,7 +163,7 @@ export function createService(
       offlineSigner,
       deliver,
     }),
-    ...createPeopleService(pool, { withSchool, deliver }),
+    ...createPeopleService(pool, { withSchool }),
     ...createAcademicService(pool, { withSchool }),
     ...createAdmissionService(pool, { withSchool }),
     async offlineGrant(accessToken, schoolId, deviceId, deviceToken) {
@@ -399,10 +421,6 @@ export function createService(
             "UPDATE devices SET revoked_at = COALESCE(revoked_at, now()) WHERE school_id = $1 AND user_id = $2",
             [schoolId, userId],
           );
-          await client.query(
-            "UPDATE invitations SET revoked_at = COALESCE(revoked_at, now()) WHERE school_id = $1 AND created_by = $2",
-            [schoolId, userId],
-          );
         }
         await audit(
           client,
@@ -413,192 +431,6 @@ export function createService(
           input,
         );
         return rows[0];
-      });
-    },
-
-    async invite(accessToken, schoolId, input) {
-      validate.fields(input, ["email", "role"]);
-      const email = validate.email(input.email);
-      const role = validate.role(input.role);
-      return withSchool(accessToken, schoolId, true, async (client, user) => {
-        const invitationToken = issueToken();
-        const id = randomUUID();
-        const result = await client.query(
-          `INSERT INTO invitations(id, school_id, email, role, token_hash, created_by, expires_at)
-          VALUES ($1, $2, $3, $4, $5, $6, now() + interval '24 hours') RETURNING expires_at`,
-          [id, schoolId, email, role, hashToken(invitationToken), user.user_id],
-        );
-        await audit(client, schoolId, user.user_id, "invitation.created", id, {
-          role,
-        });
-        return {
-          id,
-          invitationToken,
-          expiresAt: result.rows[0].expires_at.toISOString(),
-        };
-      });
-    },
-
-    async revokeInvitation(accessToken, schoolId, invitationId) {
-      validate.uuid(invitationId);
-      return withSchool(accessToken, schoolId, true, async (client, user) => {
-        const result = await client.query(
-          `UPDATE invitations SET revoked_at = COALESCE(revoked_at, now())
-          WHERE school_id = $1 AND id = $2 RETURNING id`,
-          [schoolId, invitationId],
-        );
-        if (!result.rowCount) fail(404, "NOT_FOUND");
-        await audit(
-          client,
-          schoolId,
-          user.user_id,
-          "invitation.revoked",
-          invitationId,
-        );
-      });
-    },
-
-    async acceptInvitation(input) {
-      validate.fields(input, ["invitationToken", "name", "password"]);
-      validate.token(input.invitationToken);
-      const name = validate.text(input.name, 100);
-      const password = validate.password(input.password);
-      return transaction(pool, async (client) => {
-        const invitation = (
-          await client.query(
-            `SELECT * FROM invitations WHERE token_hash = $1
-          AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > now() FOR UPDATE`,
-            [hashToken(input.invitationToken)],
-          )
-        ).rows[0];
-        if (!invitation) fail(409, "INVITATION_UNAVAILABLE");
-        await client.query(
-          "SELECT pg_advisory_xact_lock_shared(hashtextextended($1,808))",
-          [invitation.school_id],
-        );
-        const tenant = (
-          await client.query(
-            "SELECT COALESCE(to_jsonb(s)->>'status','active') AS status FROM schools s WHERE id=$1",
-            [invitation.school_id],
-          )
-        ).rows[0];
-        if (!tenant || tenant.status !== "active")
-          fail(423, "TENANT_SUSPENDED");
-        if (invitation.workspace_payload?.workspace === "student") {
-          const studentId = invitation.workspace_payload.scopeIds?.[0];
-          if (
-            !studentId ||
-            !(
-              await client.query(
-                "SELECT 1 FROM sync_records WHERE school_id=$1 AND entity_type='student' AND entity_id=$2 AND NOT deleted AND payload->>'active'='true'",
-                [invitation.school_id, studentId],
-              )
-            ).rowCount
-          )
-            fail(409, "REGISTRATION_STUDENT_INACTIVE");
-        }
-        if (invitation.employee_id) {
-          const employee = (
-            await client.query(
-              "SELECT status,user_id FROM employees WHERE school_id=$1 AND id=$2 FOR UPDATE",
-              [invitation.school_id, invitation.employee_id],
-            )
-          ).rows[0];
-          if (!employee || employee.status !== "active" || employee.user_id)
-            fail(409, "EMPLOYEE_NOT_INVITABLE");
-        }
-        const issuer = (
-          await client.query(
-            `SELECT role,legacy_access FROM memberships WHERE school_id = $1 AND user_id = $2 AND active = true FOR SHARE`,
-            [invitation.school_id, invitation.created_by],
-          )
-        ).rows[0];
-        const scopedIssuer =
-          invitation.workspace_payload &&
-          (
-            await client.query(
-              "SELECT 1 FROM workspace_assignments WHERE school_id=$1 AND user_id=$2 AND workspace='admin' AND role='super_admin'",
-              [invitation.school_id, invitation.created_by],
-            )
-          ).rowCount;
-        if (
-          !issuer ||
-          (!(issuer.legacy_access && administrators.includes(issuer.role)) &&
-            !scopedIssuer)
-        )
-          fail(409, "INVITATION_UNAVAILABLE");
-        let user = (
-          await client.query(
-            "SELECT id, password_hash FROM users WHERE email = $1 FOR UPDATE",
-            [invitation.email],
-          )
-        ).rows[0];
-        if (user) {
-          if (!(await verifyPassword(password, user.password_hash)))
-            fail(401, "INVALID_CREDENTIALS");
-        } else {
-          user = { id: randomUUID() };
-          await client.query(
-            "INSERT INTO users(id, email, name, password_hash) VALUES ($1, $2, $3, $4)",
-            [user.id, invitation.email, name, await hashPassword(password)],
-          );
-        }
-        // Existing/deactivated members must be managed explicitly, never reactivated by an old invitation.
-        if (
-          (
-            await client.query(
-              "SELECT 1 FROM memberships WHERE school_id = $1 AND user_id = $2",
-              [invitation.school_id, user.id],
-            )
-          ).rowCount
-        ) {
-          fail(409, "MEMBERSHIP_EXISTS");
-        }
-        await client.query(
-          "INSERT INTO memberships(school_id, user_id, role) VALUES ($1, $2, $3)",
-          [invitation.school_id, user.id, invitation.role],
-        );
-        if (invitation.workspace_payload) {
-          const a = invitation.workspace_payload;
-          await client.query(
-            "UPDATE memberships SET legacy_access=false WHERE school_id=$1 AND user_id=$2",
-            [invitation.school_id, user.id],
-          );
-          await client.query(
-            "INSERT INTO workspace_assignments(school_id,user_id,workspace,role,scope_ids) VALUES($1,$2,$3,$4,$5)",
-            [invitation.school_id, user.id, a.workspace, a.role, a.scopeIds],
-          );
-        }
-        await client.query(
-          "UPDATE invitations SET accepted_at = now() WHERE id = $1",
-          [invitation.id],
-        );
-        if (invitation.employee_id) {
-          await client.query(
-            "UPDATE employees SET user_id=$3,version=version+1,updated_at=now() WHERE school_id=$1 AND id=$2",
-            [invitation.school_id, invitation.employee_id, user.id],
-          );
-          await audit(
-            client,
-            invitation.school_id,
-            user.id,
-            "employee.account-activated",
-            invitation.employee_id,
-            {},
-          );
-        }
-        await audit(
-          client,
-          invitation.school_id,
-          user.id,
-          "invitation.accepted",
-          invitation.id,
-        );
-        return {
-          userId: user.id,
-          schoolId: invitation.school_id,
-          role: invitation.role,
-        };
       });
     },
 

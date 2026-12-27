@@ -10,6 +10,7 @@ import { resolve } from "node:path";
 import { mkdir } from "node:fs/promises";
 import { createServer } from "node:net";
 import { outboxToken } from "./outbox-fixture.js";
+import { members } from "./member-fixture.js";
 test(
   "web administration enforces tenant boundaries, identities and audited commands",
   { timeout: 300000 },
@@ -48,6 +49,29 @@ test(
       await new Promise((r) => server.close(r));
     });
     const base = "http://127.0.0.1:" + server.address().port;
+    // Logins are created ready to use (an existing email keeps its own password), then linked
+    // to the employee through /web/people. Returns the HTTP-like status of the first failing step.
+    const grant = async (auth, school, employeeId, email, assignment, name, pw = password) => {
+      let userId;
+      try {
+        const m = members(pool);
+        userId = (
+          await m.acceptInvitation({
+            ...(await m.inviteWorkspace(null, school, { email, assignment })),
+            name,
+            password: pw,
+          })
+        ).userId;
+      } catch (e) {
+        return { status: e.status ?? 500 };
+      }
+      const d = await get(auth, school, employeeId);
+      return call(auth, school, "account.link", employeeId, {
+        version: d.employee.version,
+        reason: "Link login",
+        userId,
+      });
+    };
     const publicPost = (path, body) =>
       fetch(base + path, {
         method: "POST",
@@ -128,7 +152,7 @@ test(
       assert.equal(r.status, 200, JSON.stringify(await r.clone().json()));
       return id;
     }
-    let id, invitation;
+    let id;
     await t.test(
       "employee creation is idempotent and forged tenant IDs or foreign references fail",
       async () => {
@@ -202,36 +226,25 @@ test(
       },
     );
     await t.test(
-      "browser invitations activate once, Super Admin authorizes without a device, other roles cannot elevate",
+      "a linked login works at once, Super Admin authorizes without a device, other roles cannot elevate",
       async () => {
-        const d = await get(ownerA, a.schoolId, id);
-        const r = await call(ownerA, a.schoolId, "account.invite", id, {
-          version: d.employee.version,
-          reason: "Grant administration",
-          email: "amina@admin.test",
-          assignment: { workspace: "admin", role: "super_admin", scopeIds: [] },
-        });
-        assert.equal(r.status, 200);
-        invitation = (await r.json()).invitationToken;
+        const superAdmin = { workspace: "admin", role: "super_admin", scopeIds: [] };
         assert.equal(
-          (
-            await publicPost("/web/auth/activate", {
-              invitationToken: invitation,
-              name: "Amina Otieno",
-              password,
-            })
-          ).status,
+          (await grant(ownerA, a.schoolId, id, "amina@admin.test", superAdmin, "Amina Otieno")).status,
           200,
         );
+        // The invitation commands no longer exist.
+        const d = await get(ownerA, a.schoolId, id);
         assert.equal(
           (
-            await publicPost("/web/auth/activate", {
-              invitationToken: invitation,
-              name: "Amina",
-              password,
+            await call(ownerA, a.schoolId, "account.invite", id, {
+              version: d.employee.version,
+              reason: "Old flow",
+              email: "amina@admin.test",
+              assignment: superAdmin,
             })
           ).status,
-          409,
+          400,
         );
         const admin = await login("amina@admin.test");
         assert.equal(
@@ -290,31 +303,15 @@ test(
           reason: "Approved",
         });
         d = await get(ownerB, b.schoolId, idB);
-        const r = await call(ownerB, b.schoolId, "account.invite", idB, {
-          version: d.employee.version,
-          reason: "Join institution B",
-          email: "amina@admin.test",
-          assignment: { workspace: "admin", role: "registrar", scopeIds: [] },
-        });
-        const token = (await r.json()).invitationToken;
+        const registrar = { workspace: "admin", role: "registrar", scopeIds: [] };
         assert.equal(
           (
-            await publicPost("/web/auth/activate", {
-              invitationToken: token,
-              name: "Same identity",
-              password: "Different Password Fails!",
-            })
+            await grant(ownerB, b.schoolId, idB, "amina@admin.test", registrar, "Same identity", "Different Password Fails!")
           ).status,
           401,
         );
         assert.equal(
-          (
-            await publicPost("/web/auth/activate", {
-              invitationToken: token,
-              name: "Same identity",
-              password,
-            })
-          ).status,
+          (await grant(ownerB, b.schoolId, idB, "amina@admin.test", registrar, "Same identity")).status,
           200,
         );
         const shared = await login("amina@admin.test");
@@ -376,18 +373,14 @@ test(
           effectiveOn: "2026-01-01",
           reason: "Approved",
         });
-        d = await get(ownerA, a.schoolId, idC);
-        const invite = await call(ownerA, a.schoolId, "account.invite", idC, {
-          version: d.employee.version,
-          reason: "Access",
-          email: "single@admin.test",
-          assignment: { workspace: "admin", role: "auditor", scopeIds: [] },
-        });
-        await publicPost("/web/auth/activate", {
-          invitationToken: (await invite.json()).invitationToken,
-          name: "Single User",
-          password,
-        });
+        await grant(
+          ownerA,
+          a.schoolId,
+          idC,
+          "single@admin.test",
+          { workspace: "admin", role: "auditor", scopeIds: [] },
+          "Single User",
+        );
         const auth = await login("single@admin.test");
         const r = await api(ownerA, a.schoolId, "/web/people/recovery", {
           body: { email: "single@admin.test", reason: "Identity confirmed" },
@@ -539,58 +532,31 @@ test(
         await page
           .getByRole("button", { name: "Employees", exact: true })
           .click();
+        // Employees are added in one form; "Can access system" gives them a sign-in straight away.
+        const employeeForm = page.locator("dialog.employee-form-dialog");
         await page
-          .getByRole("button", { name: "Create employee", exact: true })
+          .getByRole("button", { name: "+ Add employee", exact: true })
           .click();
-        await page
-          .getByLabel("Employee number", { exact: true })
-          .fill("EMP-UI");
-        await page.getByLabel("First name", { exact: true }).fill("Faith");
-        await page.getByLabel("Last name", { exact: true }).fill("Wanjiku");
-        await page
-          .getByLabel("Email", { exact: true })
-          .fill("faith@admin.test");
-        await page.getByLabel("Department", { exact: true }).selectOption(dept);
-        await page.getByLabel("Job title", { exact: true }).fill("Tutor");
-        await page
-          .getByLabel("Reason", { exact: true })
-          .fill("New appointment");
-        await page
-          .getByRole("button", { name: "Confirm change", exact: true })
+        await employeeForm.getByLabel(/^First name/).fill("Faith");
+        await employeeForm.getByLabel(/^Last name/).fill("Wanjiku");
+        await employeeForm.getByLabel(/^Email address/).fill("faith@admin.test");
+        await employeeForm.getByLabel(/^Department/).selectOption(dept);
+        await employeeForm.getByLabel(/^Job title/).fill("Tutor");
+        await employeeForm.getByLabel(/^Employee number/).fill("EMP-UI");
+        await employeeForm.getByLabel(/Can access system/).check();
+        await employeeForm.getByLabel(/^Role/).selectOption("tutor");
+        await employeeForm.getByLabel(/^Password/).fill(password);
+        await employeeForm.getByLabel(/^Confirm password/).fill(password);
+        await employeeForm
+          .getByRole("button", { name: "Add employee", exact: true })
           .click();
-        await expect(
-          page.getByRole("button", { name: "Open Faith" }),
-        ).toBeVisible();
-        await page.getByRole("button", { name: "Open Faith" }).click();
-        await page
-          .getByRole("button", { name: "Activate employment", exact: true })
-          .click();
-        await page
-          .getByLabel("Reason", { exact: true })
-          .fill("Appointment verified");
-        await page
-          .getByRole("button", { name: "Confirm change", exact: true })
-          .click();
-        await expect(
-          page.getByRole("button", { name: "Invite employee", exact: true }),
-        ).toBeEnabled();
-        await page
-          .getByRole("button", { name: "Invite employee", exact: true })
-          .click();
-        await page
-          .getByLabel("Workspace role", { exact: true })
-          .selectOption("tutor");
-        await page
-          .getByLabel("Reason", { exact: true })
-          .fill("Tutor access approved");
-        await page
-          .getByRole("button", { name: "Confirm change", exact: true })
-          .click();
-        await expect(page.locator(".handoff code")).toBeVisible();
-        const token = await page.locator(".handoff code").innerText();
+        const faithRow = page
+          .locator(".application-table tbody tr")
+          .filter({ hasText: "Faith Wanjiku" });
+        await expect(faithRow).toBeVisible();
+        await expect(faithRow).toContainText("Tutor");
         const evidence = resolve("dist/ui-review");
         await mkdir(evidence, { recursive: true });
-        await page.getByRole("button", { name: "Dismiss token" }).click();
         await page.screenshot({
           path: resolve(evidence, "web-02-employee.png"),
           fullPage: true,
@@ -600,7 +566,7 @@ test(
           [a.schoolId, a.ownerId],
         );
         await page
-          .getByRole("button", { name: "Refresh employee", exact: true })
+          .getByRole("button", { name: /^Terminated/ })
           .click();
         await expect(
           page.getByRole("heading", { name: "Welcome back." }),
@@ -613,28 +579,19 @@ test(
           "UPDATE school_sessions SET revoked_at=NULL WHERE school_id=$1 AND session_id IN (SELECT id FROM sessions WHERE user_id=$2)",
           [a.schoolId, a.ownerId],
         );
+        // The new employee signs in with the email and password set for them.
         const invitePage = await browser.newPage({
           viewport: { width: 390, height: 844 },
         });
         await invitePage.goto(origin);
+        await invitePage.getByLabel("Email address").fill("faith@admin.test");
+        await invitePage.getByLabel("Password", { exact: true }).fill(password);
         await invitePage
-          .getByRole("button", { name: "Activate account", exact: true })
-          .click();
-        const form = invitePage.getByRole("form", {
-          name: "Activate account",
-          exact: true,
-        });
-        await form.getByLabel("Activation token").fill(token);
-        await form.getByLabel("Your name").fill("Faith Wanjiku");
-        await form.getByLabel("Existing or new password").fill(password);
-        await form
-          .getByRole("button", { name: "Activate invitation", exact: true })
+          .getByRole("button", { name: "Sign in", exact: true })
           .click();
         await expect(
-          invitePage.getByText(
-            "Account activated. Sign in above with the invited email and your password.",
-          ),
-        ).toBeVisible();
+          invitePage.getByRole("heading", { name: "Welcome back." }),
+        ).toHaveCount(0);
         await invitePage.screenshot({
           path: resolve(evidence, "web-02-activation-mobile.png"),
           fullPage: true,

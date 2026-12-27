@@ -122,11 +122,7 @@ export function createApp({
       }
       if (
         method === "POST" &&
-        [
-          "/v1/auth/login",
-          "/v1/auth/accept-invitation",
-          "/v1/auth/recover",
-        ].includes(path)
+        ["/v1/auth/login", "/v1/auth/recover"].includes(path)
       ) {
         if (!service) fail(503, "DATABASE_NOT_CONFIGURED");
         const forwarded = String(request.headers["x-forwarded-for"] || "")
@@ -140,12 +136,10 @@ export function createApp({
         );
         const input = await readBody(request);
         send(
-          path.endsWith("accept-invitation") ? 201 : 200,
+          200,
           await (path.endsWith("login")
             ? service.login(input)
-            : path.endsWith("recover")
-              ? service.recoverPassword(input)
-              : service.acceptInvitation(input)),
+            : service.recoverPassword(input)),
         );
         return;
       }
@@ -309,18 +303,6 @@ export function createApp({
           );
           return;
         }
-        if (method === "POST" && resource === "workspace-invitations") {
-          send(
-            201,
-            await service.inviteWorkspace(
-              accessToken,
-              schoolId,
-              await readBody(request),
-              accessContext,
-            ),
-          );
-          return;
-        }
         if (method === "PUT" && /^workspace-members\/[^/]+$/.test(resource)) {
           send(
             200,
@@ -433,26 +415,6 @@ export function createApp({
               await readBody(request),
             ),
           );
-          return;
-        }
-        if (method === "POST" && resource === "invitations") {
-          send(
-            201,
-            await service.invite(
-              accessToken,
-              schoolId,
-              await readBody(request),
-            ),
-          );
-          return;
-        }
-        if (method === "DELETE" && /^invitations\/[^/]+$/.test(resource)) {
-          await service.revokeInvitation(
-            accessToken,
-            schoolId,
-            resource.split("/")[1],
-          );
-          send(204);
           return;
         }
         if (method === "POST" && resource === "devices") {

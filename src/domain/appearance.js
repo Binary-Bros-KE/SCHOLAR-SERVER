@@ -5,7 +5,7 @@ export const DEFAULT_APPEARANCE = Object.freeze({
   accent: "#139c70",
   background: "#f5f8f6",
   surface: "#ffffff",
-  font: "dm-sans",
+  font: "poppins",
 });
 export const APPEARANCE_FONTS = [
   "jost",

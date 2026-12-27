@@ -24,6 +24,8 @@
     "test:recovery": "node scripts/test-recovery.mjs",
     "dev:db": "node scripts/dev-db.mjs",
     "dev:tenant": "node scripts/dev-tenant.mjs",
+    "dev:staff": "node --env-file-if-exists=.env scripts/dev-staff.mjs",
+    "dev:applications": "node --env-file-if-exists=.env scripts/dev-applications.mjs",
     "test:dev-tenant": "node --test integration/dev-tenant.test.js",
     "setup:platform": "node scripts/setup-platform.mjs",
     "platform:revoke": "node scripts/setup-platform.mjs --revoke",
@@ -34,28 +36,25 @@
     "admin": "node --env-file-if-exists=.env src/admin.js",
     "test:ui:platform": "node scripts/test-web-platform.mjs",
     "test:ui:institution": "node scripts/test-web.mjs",
-    "test:ui:journey": "node scripts/test-journey.mjs",
-    "test:ui:queues": "node scripts/test-journey.mjs",
     "test:ui:teaching": "node scripts/test-teaching-operations.mjs",
     "test:reports": "node --test --test-concurrency=1 integration/web-operations.test.js integration/web-finance.test.js",
-    "test:ui:reports": "node scripts/test-institution-reports.mjs",
     "test:progression": "node --test integration/web-teaching.test.js",
     "test:academic-records": "node --test integration/web-teaching.test.js",
-    "test:grading": "node --test integration/grading.test.js",
     "test:completion": "node --test integration/web-teaching.test.js",
     "test:tenants": "node --test integration/tenants.test.js",
     "test:ui:tenants": "node scripts/test-tenants.mjs",
-    "test:ui:completion": "node scripts/test-completion.mjs",
-    "test:ui:grading": "node scripts/test-grading.mjs",
     "test:ui:academic-records": "node scripts/test-teaching-operations.mjs",
     "test:appearance": "node --test integration/appearance.test.js",
+    "test:applications": "node --test integration/applications.test.js",
+    "test:ui:applications": "node scripts/test-applications.mjs",
     "test:ui:appearance": "node scripts/test-appearance.mjs"
   },
   "dependencies": {
+    "nodemailer": "10.6.2",
     "pg": "8.23.1"
   },
   "devDependencies": {
-    "embedded-postgres": "17.11.0-beta.19",
-    "@playwright/test": "1.65.1"
+    "@playwright/test": "1.65.1",
+    "embedded-postgres": "17.11.0-beta.19"
   }
 }

@@ -10,6 +10,9 @@ import { resolve } from "node:path";
 import { mkdir } from "node:fs/promises";
 import { createServer } from "node:net";
 import { authorizePlatformFixture } from "./mfa-fixture.js";
+import { seedSchoolSync } from "../src/sync.js";
+import { hashPassword } from "../src/security.js";
+import { members } from "./member-fixture.js";
 test(
   "platform onboarding and lifecycle stay separate from tenant administration",
   { timeout: 300000 },
@@ -128,8 +131,38 @@ test(
       assert.equal(response.status, 200, await response.clone().text());
       return response.json();
     };
-    const freshId = randomUUID();
-    let onboarding, joined, platformPage;
+    // Owners are created ready to use (there is no activation step); an existing identity keeps its password.
+    async function ownInstitution(email, schoolName) {
+      let user = (await pool.query("SELECT id FROM users WHERE email=$1", [email])).rows[0];
+      if (!user) {
+        user = { id: randomUUID() };
+        await pool.query(
+          "INSERT INTO users(id,email,name,password_hash) VALUES($1,$2,$3,$4)",
+          [user.id, email, schoolName + " Owner", await hashPassword(password)],
+        );
+      }
+      const schoolId = randomUUID();
+      await pool.query(
+        "INSERT INTO schools(id,name,subscription_required) VALUES($1,$2,true)",
+        [schoolId, schoolName],
+      );
+      const client = await pool.connect();
+      try {
+        await seedSchoolSync(client, schoolId, schoolName);
+      } finally {
+        client.release();
+      }
+      await pool.query(
+        "INSERT INTO memberships(school_id,user_id,role,legacy_access) VALUES($1,$2,'owner',false)",
+        [schoolId, user.id],
+      );
+      await pool.query(
+        "INSERT INTO workspace_assignments(school_id,user_id,workspace,role,scope_ids) VALUES($1,$2,'admin','super_admin','{}')",
+        [schoolId, user.id],
+      );
+      return { schoolId };
+    }
+    let joined, platformPage;
     await t.test(
       "platform authority requires explicit bootstrap, never an institution role or bearer token",
       async () => {
@@ -248,77 +281,22 @@ test(
       },
     );
     await t.test(
-      "approved owner handoffs retain only hashes, return secrets once and bind retries to actor/payload",
+      "owner activation is gone; operators cannot issue handoffs",
       async () => {
-        const input = {
-          schoolName: "Shared owner institution",
-          ownerEmail: "owner-b@admin.test",
-          verified: true,
-          reason: "Institution and owner authority verified privately",
-        };
-        assert.equal(
-          (
-            await command(operator, "onboarding.create", freshId, {
-              ...input,
-              verified: false,
-            })
-          ).status,
-          400,
-        );
-        const operationId = randomUUID();
-        onboarding = await ok(
-          await command(
-            operator,
-            "onboarding.create",
-            freshId,
-            input,
-            operationId,
-          ),
-        );
-        assert.ok(onboarding.activationToken);
-        const replay = await ok(
-          await command(
-            operator,
-            "onboarding.create",
-            freshId,
-            input,
-            operationId,
-          ),
-        );
-        assert.equal(replay.replayed, true);
-        assert.equal(replay.activationToken, undefined);
-        assert.equal(
-          (
-            await command(
-              operator,
-              "onboarding.create",
-              freshId,
-              { ...input, reason: "Changed request" },
-              operationId,
-            )
-          ).status,
-          409,
-        );
-        assert.equal(
-          (await command(operator, "onboarding.create", randomUUID(), input))
-            .status,
-          409,
-        );
-        const receipt = (
-          await pool.query(
-            "SELECT response FROM platform_commands WHERE operation_id=$1",
-            [operationId],
-          )
-        ).rows[0];
-        assert.doesNotMatch(
-          JSON.stringify(receipt),
-          new RegExp(onboarding.activationToken),
-        );
-        const pending = await ok(await catalog(operator, "onboardings"));
-        assert.doesNotMatch(
-          JSON.stringify(pending),
-          /token_hash|activationToken|password_hash/,
-        );
+        for (const action of ["onboarding.create", "onboarding.reissue", "onboarding.revoke"])
+          assert.equal(
+            (
+              await command(operator, action, randomUUID(), {
+                schoolName: "Shared owner institution",
+                ownerEmail: "owner-b@admin.test",
+                verified: true,
+                version: 1,
+                reason: "Institution and owner authority verified privately",
+              })
+            ).status,
+            400,
+          );
+        assert.equal((await catalog(operator, "onboardings")).status, 400);
         assert.equal(
           (await pool.query("SELECT count(*) FROM schools")).rows[0].count,
           "2",
@@ -326,33 +304,9 @@ test(
       },
     );
     await t.test(
-      "single-use owner redemption proves shared identity and creates only scoped institution authority",
+      "an existing identity can own a second institution with only scoped institution authority",
       async () => {
-        const redeem = {
-          activationToken: onboarding.activationToken,
-          name: "Do not rename shared owner",
-          password,
-        };
-        assert.equal(
-          (
-            await publicPost("/web/auth/activate-owner", {
-              ...redeem,
-              password: "Incorrect account password!",
-            })
-          ).status,
-          401,
-        );
-        assert.equal(
-          (await pool.query("SELECT count(*) FROM schools")).rows[0].count,
-          "2",
-        );
-        const responses = await Promise.all([
-          publicPost("/web/auth/activate-owner", redeem),
-          publicPost("/web/auth/activate-owner", redeem),
-        ]);
-        assert.deepEqual(responses.map((r) => r.status).sort(), [200, 409]);
-        joined = await responses.find((r) => r.status === 200).json();
-        assert.equal(joined.schoolId, onboarding.schoolId);
+        joined = await ownInstitution("owner-b@admin.test", "Shared owner institution");
         const owner = (
           await pool.query(
             "SELECT m.*,u.name FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.school_id=$1",
@@ -576,81 +530,6 @@ test(
           ).status,
           401,
         );
-        assert.equal(
-          (await publicPost("/web/auth/activate-owner", redeem)).status,
-          409,
-        );
-      },
-    );
-    await t.test(
-      "reissue, expiry, revocation and stale versions control outstanding activation",
-      async () => {
-        const id = randomUUID();
-        let r = await ok(
-          await command(operator, "onboarding.create", id, {
-            schoolName: "Unactivated institution",
-            ownerEmail: "pending@platform.test",
-            verified: true,
-            reason: "Owner verified",
-          }),
-        );
-        await pool.query(
-          "UPDATE platform_onboardings SET expires_at=now()-interval '1 second' WHERE id=$1",
-          [id],
-        );
-        assert.equal(
-          (
-            await publicPost("/web/auth/activate-owner", {
-              activationToken: r.activationToken,
-              name: "Pending Owner",
-              password,
-            })
-          ).status,
-          409,
-        );
-        const oldToken = r.activationToken;
-        r = await ok(
-          await command(operator, "onboarding.reissue", id, {
-            version: 1,
-            reason: "Replace expired handoff",
-          }),
-        );
-        assert.ok(r.activationToken);
-        assert.equal(
-          (
-            await publicPost("/web/auth/activate-owner", {
-              activationToken: oldToken,
-              name: "Pending Owner",
-              password,
-            })
-          ).status,
-          409,
-        );
-        assert.equal(
-          (
-            await command(operator, "onboarding.revoke", id, {
-              version: 1,
-              reason: "Stale review",
-            })
-          ).status,
-          409,
-        );
-        await ok(
-          await command(operator, "onboarding.revoke", id, {
-            version: 2,
-            reason: "Owner cancelled onboarding",
-          }),
-        );
-        assert.equal(
-          (
-            await publicPost("/web/auth/activate-owner", {
-              activationToken: r.activationToken,
-              name: "Pending Owner",
-              password,
-            })
-          ).status,
-          409,
-        );
       },
     );
     await t.test(
@@ -672,7 +551,7 @@ test(
         const token = (
           await service.login({ email: "owner-b@admin.test", password })
         ).accessToken;
-        const invite = await service.invite(token, b.schoolId, {
+        const invite = await members(pool).invite(token, b.schoolId, {
           email: "suspended-invite@platform.test",
           role: "staff",
         });
@@ -716,15 +595,14 @@ test(
           service.getSchool(token, b.schoolId),
           (e) => e.code === "TENANT_SUSPENDED",
         );
-        assert.equal(
-          (
-            await publicPost("/web/auth/activate", {
-              invitationToken: invite.invitationToken,
-              name: "Suspended Invitation",
-              password,
-            })
-          ).status,
-          423,
+        // The older desktop API still issues invitations; a suspended tenant refuses them.
+        await assert.rejects(
+          members(pool).acceptInvitation({
+            invitationToken: invite.invitationToken,
+            name: "Suspended Invitation",
+            password,
+          }),
+          (e) => e.status === 423,
         );
         const choices = await (
           await fetch(base + "/web/session", {
@@ -979,21 +857,9 @@ test(
           .filter({ hasText: "Browser annual plan" })
           .locator("code")
           .innerText();
-        // Historical billing handoffs remain API-compatible; direct tenant UI has a dedicated acceptance test.
-        const legacyHandoff = await ok(
-          await command(operator, "onboarding.create", randomUUID(), {
-            schoolName: "Browser tertiary institution",
-            ownerEmail: "browser-owner@platform.test",
-            verified: true,
-            reason: "Historical billing fixture",
-          }),
-        );
-        await ok(
-          await publicPost("/web/auth/activate-owner", {
-            activationToken: legacyHandoff.activationToken,
-            name: "Browser Owner",
-            password,
-          }),
+        await ownInstitution(
+          "browser-owner@platform.test",
+          "Browser tertiary institution",
         );
         const owner = await browser.newPage({
           viewport: { width: 390, height: 844 },
@@ -1048,17 +914,12 @@ test(
           .getByRole("button", { name: "Confirm platform change", exact: true })
           .click();
         await expect(invoiceRow).toContainText("Settled");
-        await invoiceRow
-          .getByRole("button", { name: "Issue / reissue licence", exact: true })
-          .click();
-        await p
-          .getByLabel("Decision reason")
-          .fill("Deliver licence to verified owner");
-        await p
-          .getByRole("button", { name: "Confirm platform change", exact: true })
-          .click();
-        await expect(p.locator(".licence-secret")).toBeVisible();
-        const licenceKey = await p.locator(".licence-secret").innerText();
+        await expect(
+          invoiceRow.getByRole("button", {
+            name: "Issue / reissue licence",
+            exact: true,
+          }),
+        ).toHaveCount(0);
         await owner.getByLabel("Password", { exact: true }).fill(password);
         await owner
           .getByRole("button", { name: "Sign in", exact: true })
@@ -1066,36 +927,29 @@ test(
         await expect(owner.getByRole("alert")).toContainText(
           "active subscription",
         );
-        await owner
-          .getByText("Redeem institution licence", { exact: true })
-          .click();
-        await owner.getByLabel("Licence key", { exact: true }).fill(licenceKey);
-        let loseRedemption = true;
-        await owner.route("**/web/subscription/redeem", async (route) => {
-          if (loseRedemption) {
-            loseRedemption = false;
-            await route.fetch();
-            await route.abort("failed");
-          } else await route.continue();
-        });
-        await owner
-          .getByRole("button", { name: "Redeem licence", exact: true })
-          .click();
         await expect(
-          owner.getByRole("button", {
-            name: "Retry licence redemption",
-            exact: true,
-          }),
-        ).toBeVisible();
-        await owner
-          .getByRole("button", {
-            name: "Retry licence redemption",
-            exact: true,
-          })
-          .click();
-        await expect(owner.getByRole("heading", { level: 1 })).toContainText(
-          "Hello",
+          owner.getByText("Redeem institution licence", { exact: true }),
+        ).toHaveCount(0);
+        await ok(
+          await command(
+            operator,
+            "subscription.assign",
+            legacyHandoff.schoolId,
+            {
+              planId: browserPlanId,
+              status: "active",
+              startsAt: new Date(Date.now() - 86400000).toISOString(),
+              endsAt: new Date(Date.now() + 30 * 86400000).toISOString(),
+              graceDays: 0,
+              version: 0,
+              reason: "Operator approved settled subscription coverage",
+            },
+          ),
         );
+        await owner.reload();
+        await expect(
+          owner.getByRole("button", { name: "Dashboard", exact: true }),
+        ).toBeVisible();
         await p.getByRole("button", { name: "Payments", exact: true }).click();
         const paymentRow = p
           .getByRole("row")
@@ -1111,20 +965,18 @@ test(
           .click();
         await expect(paymentRow).toContainText("Reversed");
         await p.getByRole("button", { name: "Invoices", exact: true }).click();
-        await expect(invoiceRow).toContainText("Coverage redeemed");
+        await expect(invoiceRow).not.toContainText("Coverage redeemed");
         await expect(
           invoiceRow.getByRole("button", {
             name: "Issue / reissue licence",
             exact: true,
           }),
         ).toHaveCount(0);
-        // A financial correction does not silently cancel already redeemed coverage.
-        await owner
-          .getByRole("button", { name: "Refresh", exact: true })
-          .click();
-        await expect(owner.getByRole("heading", { level: 1 })).toContainText(
-          "Hello",
-        );
+        // Payment corrections do not silently cancel operator-assigned coverage.
+        await owner.reload();
+        await expect(
+          owner.getByRole("button", { name: "Dashboard", exact: true }),
+        ).toBeVisible();
         await p
           .getByRole("button", { name: "Monitoring", exact: true })
           .click();
@@ -1180,11 +1032,8 @@ test(
           .getByRole("button", { name: "Licences", exact: true })
           .click();
         await expect(
-          monitor.getByRole("region", {
-            name: "Licences records",
-            exact: true,
-          }),
-        ).toContainText("redeemed");
+          monitor.getByText("No records in this page.", { exact: true }),
+        ).toBeVisible();
         await p.setViewportSize({ width: 390, height: 844 });
         const menuToggle = p.getByRole("button", {
           name: "Open platform navigation",
@@ -1268,9 +1117,7 @@ test(
         await expect(
           p.getByRole("region", { name: "Tenants", exact: true }),
         ).toContainText("Blocked");
-        await owner
-          .getByRole("button", { name: "Refresh", exact: true })
-          .click();
+        await owner.evaluate(()=>window.dispatchEvent(new Event("focus")));
         await expect(owner.getByRole("alert")).toContainText(
           "This institution is suspended",
         );
@@ -1347,7 +1194,7 @@ test(
       },
     );
     await t.test(
-      "operator revocation blocks old browser sessions and outstanding handoffs; another operator may reissue",
+      "operator revocation blocks old browser sessions; another operator keeps access",
       async () => {
         await bootstrapPlatformOperator(pool, {
           email: "second-operator@platform.test",
@@ -1355,76 +1202,13 @@ test(
           password,
           reason: "Verified second fixture operator",
         });
-        const second = await login("second-operator@platform.test");
-        const id = randomUUID();
-        const invitation = await ok(
-          await command(operator, "onboarding.create", id, {
-            schoolName: "Issuer verification institution",
-            ownerEmail: "issuer-owner@platform.test",
-            verified: true,
-            reason: "Owner verified before handoff",
-          }),
-        );
-        const operationId = randomUUID();
-        await ok(
-          await command(
-            second,
-            "onboarding.reissue",
-            id,
-            { version: 1, reason: "Second operator verified handoff" },
-            operationId,
-          ),
-        );
-        assert.equal(
-          (
-            await command(
-              operator,
-              "onboarding.reissue",
-              id,
-              { version: 1, reason: "Second operator verified handoff" },
-              operationId,
-            )
-          ).status,
-          409,
-        );
-        const pendingId = randomUUID();
-        const pendingOwner = await ok(
-          await command(operator, "onboarding.create", pendingId, {
-            schoolName: "Revoked issuer institution",
-            ownerEmail: "revoked-owner@platform.test",
-            verified: true,
-            reason: "Owner verified by original issuer",
-          }),
-        );
         await revokePlatformOperator(pool, {
           email: bootstrap.email,
           reason: "Remove fixture operator access",
         });
         assert.equal((await catalog(operator)).status, 403);
-        assert.equal(
-          (
-            await publicPost("/web/auth/activate-owner", {
-              activationToken: pendingOwner.activationToken,
-              name: "Issuer Owner",
-              password,
-            })
-          ).status,
-          409,
-        );
-        const issued = await ok(
-          await command(second, "onboarding.reissue", pendingId, {
-            version: 1,
-            reason: "Active operator reverified owner and reissued handoff",
-          }),
-        );
-        assert.ok(issued.activationToken);
-        await ok(
-          await publicPost("/web/auth/activate-owner", {
-            activationToken: issued.activationToken,
-            name: "Reverified Owner",
-            password,
-          }),
-        );
+        const second = await login("second-operator@platform.test");
+        assert.equal((await catalog(second)).status, 200);
         await assert.rejects(
           revokePlatformOperator(pool, {
             email: "second-operator@platform.test",

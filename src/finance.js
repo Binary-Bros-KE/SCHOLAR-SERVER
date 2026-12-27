@@ -1,3 +1,5 @@
+import { cancelSourceTransaction } from "./transactions.js";
+import { postJournal, recordFeePayment } from "./finance-payments.js";
 import { createHash, randomUUID } from "node:crypto";
 import { hashToken } from "./security.js";
 import { fail } from "./errors.js";
@@ -100,42 +102,7 @@ export function createFinanceService(pool, { withSchool }) {
       balance: r.control,
     };
   }
-  async function post(
-    c,
-    s,
-    actor,
-    {
-      kind,
-      sourceId,
-      studentId,
-      entryDate,
-      description,
-      entries,
-      reversesId = null,
-    },
-  ) {
-    const id = randomUUID();
-    await c.query(
-      "INSERT INTO finance_journals(school_id,id,student_id,kind,source_id,reverses_id,entry_date,description,created_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)",
-      [
-        s,
-        id,
-        studentId,
-        kind,
-        sourceId,
-        reversesId,
-        entryDate,
-        description,
-        actor,
-      ],
-    );
-    for (const [account, movement] of entries)
-      await c.query(
-        "INSERT INTO finance_entries(school_id,journal_id,account,movement_minor) VALUES($1,$2,$3,$4)",
-        [s, id, account, String(movement)],
-      );
-    return id;
-  }
+  const post = postJournal;
   async function allocated(c, s, column, id) {
     return BigInt(
       (
@@ -585,47 +552,16 @@ export function createFinanceService(pool, { withSchool }) {
             .toUpperCase();
           if (!/^[A-Z0-9][A-Z0-9._/-]{0,99}$/.test(reference))
             fail(400, "FINANCE_INVALID_REFERENCE");
-          if (
-            await one(
-              c,
-              "SELECT 1 FROM finance_payments WHERE school_id=$1 AND (id=$2 OR (method=$3 AND reference=$4))",
-              [s, id, input.method, reference],
-            )
-          )
-            fail(409, "FINANCE_DUPLICATE_PAYMENT");
-          const n = (
-              await one(
-                c,
-                "UPDATE finance_heads SET next_receipt=next_receipt+1 WHERE school_id=$1 RETURNING (next_receipt-1)::text AS value",
-                [s],
-              )
-            ).value,
-            number = `RCP-${today.slice(0, 4)}-${n.padStart(6, "0")}`;
-          result = await one(
-            c,
-            "INSERT INTO finance_payments(school_id,id,student_id,number,amount_minor,method,reference,paid_on,reason) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *,paid_on::text AS paid_on",
-            [
-              s,
-              id,
-              studentId,
-              number,
-              amount,
-              input.method,
-              reference,
-              input.paidOn,
-              v.text(input.reason, 2000),
-            ],
-          );
-          await post(c, s, actor, {
-            kind: "payment",
-            sourceId: id,
+          result = await recordFeePayment(c, s, actor, {
+            id,
             studentId,
-            entryDate: input.paidOn,
-            description: number + " / " + reference,
-            entries: [
-              [input.method, amount],
-              ["student_control", -amount],
-            ],
+            studentName: `${person.payload.firstName ?? ""} ${person.payload.lastName ?? ""}`.trim(),
+            amountMinor: amount,
+            account: input.method,
+            reference,
+            paidOn: input.paidOn,
+            year: today.slice(0, 4),
+            reason: v.text(input.reason, 2000),
           });
         } else if (action === "allocation.create") {
           v.fields(input, [
@@ -766,6 +702,8 @@ export function createFinanceService(pool, { withSchool }) {
             reversesId: journal.id,
             entries: entries.map((x) => [x.account, -BigInt(x.movement_minor)]),
           });
+          if (!invoice)
+            await cancelSourceTransaction(c, s, actor, "finance-payment", id, "Payment reversed: " + v.text(input.reason, 2000));
           result = await one(
             c,
             `UPDATE ${table} SET status='reversed',version=version+1 WHERE school_id=$1 AND id=$2 RETURNING *,${invoice ? "issued_on" : "paid_on"}::text AS ${invoice ? "issued_on" : "paid_on"}`,

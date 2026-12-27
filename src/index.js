@@ -29,20 +29,22 @@ const offlineSigner =
           ),
       )
     : undefined;
+const service = pool
+  ? createService(pool, {
+      offlineSigner,
+      securityKey: await loadDatabaseAccountKey(
+        pool,
+        process.env.ACCOUNT_SECURITY_KEY_FILE ||
+          fileURLToPath(
+            new URL("../data/account-security.key", import.meta.url),
+          ),
+        { production: config.production },
+      ),
+      production: config.production,
+    })
+    : undefined;
 const server = createApp({
-  service: pool
-    ? createService(pool, {
-        offlineSigner,
-        securityKey: await loadDatabaseAccountKey(
-          pool,
-          process.env.ACCOUNT_SECURITY_KEY_FILE ||
-            fileURLToPath(
-              new URL("../data/account-security.key", import.meta.url),
-            ),
-          { production: config.production },
-        ),
-      })
-    : undefined,
+  service,
   trustProxy: config.trustProxy,
   webOnly: config.webOnly,
   webOrigin: config.webOrigin,
@@ -50,6 +52,8 @@ const server = createApp({
   secureCookies: config.production,
   tenantBaseDomain: process.env.TENANT_BASE_DOMAIN || "scholarmanagement.app",
 });
+// Sends applicant emails (acknowledgements, rejections) in the background.
+service?.applicationMailer.start();
 server.listen(port, host, () =>
   console.log(`Scholar server: http://${host}:${port}/health`),
 );
@@ -67,6 +71,7 @@ for (const signal of ["SIGTERM", "SIGINT"]) {
       server.closeAllConnections();
     }, 10000);
     deadline.unref();
+    service?.applicationMailer.stop();
     server.close(() => {
       clearTimeout(deadline);
       void pool?.end();

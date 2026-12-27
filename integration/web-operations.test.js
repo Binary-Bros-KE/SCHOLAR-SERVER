@@ -9,6 +9,7 @@ import { spawn } from "node:child_process";
 import { resolve } from "node:path";
 import { mkdir } from "node:fs/promises";
 import { createServer } from "node:net";
+import { members } from "./member-fixture.js";
 test(
   "operational reports and audit exports preserve institution boundaries",
   { timeout: 300000 },
@@ -87,11 +88,11 @@ test(
       await service.login({ email: "owner-a@admin.test", password })
     ).accessToken;
     async function member(email, role) {
-      const i = await service.inviteWorkspace(token, s, {
+      const i = await members(pool).inviteWorkspace(token, s, {
         email,
         assignment: { workspace: "admin", role, scopeIds: [] },
       });
-      await service.acceptInvitation({
+      await members(pool).acceptInvitation({
         invitationToken: i.invitationToken,
         name: role,
         password,
@@ -177,130 +178,6 @@ test(
       },
     );
     const accountant = await member("accountant@operations.test", "accountant");
-    await t.test(
-      "filtered reports scope roles and paginate exact unallocated receipts without private fields",
-      async () => {
-        await pool.query(
-          "INSERT INTO finance_payments(school_id,id,student_id,number,amount_minor,method,reference,paid_on,reason) SELECT $1,gen_random_uuid(),entity_id,'RPT-'||row_number() over(),100,'cash','PRIVATE-'||row_number() over(),'2026-01-15','DO-NOT-EXPORT' FROM sync_records WHERE school_id=$1 AND entity_type='student' LIMIT 51",
-          [s],
-        );
-        await pool.query(
-          "UPDATE sync_records SET payload=jsonb_set(payload,'{firstName}',to_jsonb('=SUM(1,2)'::text)) WHERE school_id=$1 AND entity_type='student' AND entity_id=(SELECT student_id FROM finance_payments WHERE school_id=$1 ORDER BY id LIMIT 1)",
-          [s],
-        );
-        const report = async (auth = ownerA, query = {}) => {
-          const r = await api(auth, s, "/web/reports", {
-            legacy: auth === ownerA,
-            query: { kind: "credit", ...query },
-          });
-          assert.equal(r.status, 200, await r.clone().text());
-          return r.json();
-        };
-        const d = await report();
-        assert.equal(d.total, "51");
-        assert.equal(d.records.length, 50);
-        assert.equal(d.remainingMinor, "5100");
-        assert.ok(d.next);
-        assert.equal(d.reconciliation.controlDifference, "5100");
-        assert.equal(d.reconciliation.ledger_difference, "0");
-        assert.doesNotMatch(
-          JSON.stringify(d),
-          /PRIVATE-|DO-NOT-EXPORT|created_by|actor_id/,
-        );
-        const next = await report(ownerA, { after: d.next });
-        assert.equal(next.records.length, 1);
-        assert.equal(next.next, null);
-        assert.ok(!d.records.some((x) => x.id === next.records[0].id));
-        assert.equal(next.total, "51");
-        assert.equal((await report(ownerA, { from: "2026-01-16" })).total, "0");
-        assert.equal(
-          (await report(ownerA, { from: "2026-01-15", to: "2026-01-15" }))
-            .total,
-          "51",
-        );
-        assert.equal((await report(ownerA, { search: "%" })).total, "0");
-        assert.deepEqual(
-          (await report(accountant)).reports.map((x) => x.id),
-          ["debt", "credit"],
-        );
-        const academicAdmin = await member(
-          "academic@operations.test",
-          "academic_admin",
-        );
-        assert.equal(
-          (
-            await api(academicAdmin, s, "/web/reports", {
-              legacy: false,
-              query: { kind: "enrollment" },
-            })
-          ).status,
-          200,
-        );
-        assert.equal(
-          (
-            await api(academicAdmin, s, "/web/reports", {
-              legacy: false,
-              query: { kind: "debt" },
-            })
-          ).status,
-          403,
-        );
-        const academic = await (
-          await api(registrar, s, "/web/reports", { legacy: false })
-        ).json();
-        assert.deepEqual(
-          academic.reports.map((x) => x.id),
-          ["enrollment"],
-        );
-        assert.equal(academic.reconciliation, null);
-        assert.equal(
-          (
-            await api(registrar, s, "/web/reports", {
-              legacy: false,
-              query: { kind: "credit" },
-            })
-          ).status,
-          403,
-        );
-        assert.equal(
-          (
-            await api(accountant, s, "/web/reports", {
-              legacy: false,
-              query: { kind: "enrollment" },
-            })
-          ).status,
-          403,
-        );
-        assert.equal((await api(ownerB, s, "/web/reports")).status, 403);
-        assert.equal(
-          (
-            await api(auditor, s, "/web/reports", {
-              legacy: false,
-              workspace: "student",
-            })
-          ).status,
-          403,
-        );
-        for (const query of [
-          { kind: "unknown" },
-          { from: "2026-02-30" },
-          { from: "2026-12-01", to: "2026-01-01" },
-          { after: "bad" },
-          { status: "overdue", kind: "credit" },
-          { search: "x".repeat(201) },
-        ])
-          assert.equal(
-            (await api(ownerA, s, "/web/reports", { query })).status,
-            400,
-          );
-        const foreign = await (
-          await api(ownerB, b.schoolId, "/web/reports", {
-            query: { kind: "credit" },
-          })
-        ).json();
-        assert.equal(foreign.total, "0");
-      },
-    );
     await t.test(
       "audit pagination freezes its ceiling, excludes private payloads and rejects malformed cursors",
       async () => {

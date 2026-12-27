@@ -9,6 +9,7 @@ import { createServer } from "node:net";
 import { spawn } from "node:child_process";
 import { resolve } from "node:path";
 import { mkdir } from "node:fs/promises";
+import { members } from "./member-fixture.js";
 import {
   DEFAULT_APPEARANCE,
   appearanceTheme,
@@ -133,11 +134,11 @@ test(
       await service.login({ email: "a@appearance.test", password })
     ).accessToken;
     async function member(email, workspace, role) {
-      const invite = await service.inviteWorkspace(token, a.schoolId, {
+      const invite = await members(pool).inviteWorkspace(token, a.schoolId, {
         email,
         assignment: { workspace, role, scopeIds: [] },
       });
-      await service.acceptInvitation({
+      await members(pool).acceptInvitation({
         invitationToken: invite.invitationToken,
         name: role,
         password,
@@ -296,7 +297,7 @@ test(
           .click();
         await region.getByLabel("Brand color #514373", { exact: true }).click();
         await region
-          .getByRole("button", { name: "Poppins", exact: true })
+          .getByRole("button", { name: /^Poppins(?: \(Default\))?$/ })
           .click();
         await region
           .getByRole("button", { name: "Save theme", exact: true })
@@ -305,6 +306,9 @@ test(
           "School theme saved",
         );
         await page.reload();
+        await expect(
+          page.getByRole("region", { name: "School appearance" }),
+        ).toBeVisible();
         await expect(page.locator(".sidebar")).toHaveCSS(
           "background-color",
           "rgb(26, 21, 37)",
@@ -389,7 +393,7 @@ test(
           region.getByRole("button", { name: "Jost", exact: true }),
         ).toHaveCSS("background-color", "rgb(255, 255, 255)");
         await expect(
-          region.getByRole("button", { name: "Poppins", exact: true }),
+          region.getByRole("button", { name: /^Poppins(?: \(Default\))?$/ }),
         ).toHaveCSS("color", "rgb(17, 24, 39)");
         await page.screenshot({
           path: "dist/ui-review/appearance-desktop.png",

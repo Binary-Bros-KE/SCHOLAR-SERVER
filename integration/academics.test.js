@@ -11,6 +11,7 @@ import { createApp } from "../src/app.js";
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import { mkdir, copyFile } from "node:fs/promises";
+import { members } from "./member-fixture.js";
 
 test(
   "tertiary academic structure, publication and legacy compatibility",
@@ -381,10 +382,21 @@ test(
           ),
           /CATALOG_CHANGED/,
         );
+        // A student workspace must name exactly one current student.
+        const m = members(pool),
+          student = await m.acceptInvitation({
+            ...(await m.invite(null, school.schoolId, {
+              email: "student@academic.test",
+              role: "staff",
+            })),
+            name: "Student",
+            password,
+          });
         const invited = await service
-          .inviteWorkspace(token, school.schoolId, {
-            email: "student@academic.test",
-            assignment: { workspace: "student", role: "student", scopeIds: [] },
+          .assignWorkspace(token, school.schoolId, student.userId, {
+            workspace: "student",
+            role: "student",
+            scopeIds: [],
           })
           .catch((e) => e);
         assert.equal(invited.code, "INVALID_STUDENT_LINK");

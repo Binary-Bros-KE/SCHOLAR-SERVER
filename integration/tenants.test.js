@@ -142,9 +142,10 @@ test(
     otherBody.profile.name = "Second School";
     otherBody.access.password = "";
     await ok(await api("/admin/tenants/commands", otherBody));
+    // Owner activation is gone entirely: there is no handoff table to write to.
     assert.equal(
-      (await pool.query("SELECT 1 FROM platform_onboardings")).rowCount,
-      0,
+      (await pool.query("SELECT to_regclass('platform_onboardings') AS t")).rows[0].t,
+      null,
     );
     assert.equal(
       (
@@ -162,6 +163,7 @@ test(
     );
     assert.equal(publicSession.tenant.name, body.profile.name);
     assert.equal(publicSession.authenticated, false);
+    assert.equal(JSON.stringify(publicSession).includes("licence_key"), false);
     const free = command("free-trial-school");
     free.profile.contactEmail = "free-owner@tenants.test";
     free.profile.ownerName = "";
@@ -188,7 +190,24 @@ test(
       ).status,
       403,
     );
-    const owner = await login("owner@tenants.test", "web", localOrigin);
+    let owner = await login("owner@tenants.test", "web", localOrigin);
+    const accessPath = `/web/access?schoolId=${body.id}&workspace=admin&legacy=false`;
+    assert.equal((await api(accessPath, null, owner, localOrigin)).status, 200);
+    assert.equal(
+      (
+        await api(
+          "/web/subscription/redeem",
+          {
+            operationId: randomUUID(),
+            schoolId: body.id,
+            licenceKey: "irrelevant",
+          },
+          owner,
+          localOrigin,
+        )
+      ).status,
+      410,
+    );
     assert.equal(owner.session.choices.length, 1);
     assert.equal(owner.session.choices[0].schoolId, body.id);
     const secondSession = await ok(
@@ -210,6 +229,38 @@ test(
     assert.equal((await api("/admin/tenants", null, owner)).status, 401);
     const before = await ok(await api("/admin/tenants/detail?id=" + body.id));
     assert.equal(before.billing_status, "trial");
+    assert.match(before.licence_key, /^[a-z0-9]{64}$/);
+    const otherDetail = await ok(
+      await api("/admin/tenants/detail?id=" + otherBody.id),
+    );
+    assert.notEqual(otherDetail.licence_key, before.licence_key);
+    await assert.rejects(
+      pool.query(
+        "UPDATE tenant_licences SET licence_key=repeat('a',64) WHERE school_id=$1",
+        [body.id],
+      ),
+      /immutable/,
+    );
+    await assert.rejects(
+      pool.query("DELETE FROM tenant_licences WHERE school_id=$1", [body.id]),
+      /immutable/,
+    );
+    await assert.rejects(pool.query("TRUNCATE tenant_licences"), /immutable/);
+    const restricted = await pool.connect();
+    try {
+      await restricted.query("BEGIN");
+      await restricted.query("SET LOCAL ROLE scholar_tenant");
+      await assert.rejects(
+        restricted.query(
+          "SELECT licence_key FROM tenant_licences WHERE school_id=$1",
+          [body.id],
+        ),
+        /permission denied/,
+      );
+    } finally {
+      await restricted.query("ROLLBACK");
+      restricted.release();
+    }
     const update = {
       operationId: randomUUID(),
       action: "update",
@@ -220,6 +271,10 @@ test(
     };
     delete update.profile.slug;
     await ok(await api("/admin/tenants/commands", update));
+    assert.equal(
+      (await ok(await api("/admin/tenants/detail?id=" + body.id))).licence_key,
+      before.licence_key,
+    );
     assert.equal(
       (
         await api("/admin/tenants/commands", {
@@ -248,6 +303,14 @@ test(
     );
     assert.equal(
       (
+        await pool.query("SELECT 1 FROM tenant_licences WHERE school_id=$1", [
+          rollback.id,
+        ])
+      ).rowCount,
+      0,
+    );
+    assert.equal(
+      (
         await pool.query("SELECT 1 FROM users WHERE email=$1", [
           rollback.profile.contactEmail,
         ])
@@ -267,6 +330,7 @@ test(
       (await api("/web/session", null, owner, localOrigin)).status,
       423,
     );
+    assert.equal((await api(accessPath, null, owner, localOrigin)).status, 423);
     await ok(
       await api("/admin/platform/commands", {
         operationId: randomUUID(),
@@ -275,6 +339,29 @@ test(
         input: { version: 2, reason: "Restore test tenant" },
       }),
     );
+    assert.equal((await api(accessPath, null, owner, localOrigin)).status, 401);
+    owner = await login("owner@tenants.test", "web", localOrigin);
+    await pool.query(
+      "UPDATE platform_subscriptions SET status='cancelled' WHERE school_id=$1",
+      [body.id],
+    );
+    assert.equal((await api(accessPath, null, owner, localOrigin)).status, 423);
+    assert.equal(
+      (
+        await api(
+          `/web/workspace?schoolId=${body.id}&workspace=admin&legacy=false`,
+          null,
+          owner,
+          localOrigin,
+        )
+      ).status,
+      423,
+    );
+    await pool.query(
+      "UPDATE platform_subscriptions SET status='trial' WHERE school_id=$1",
+      [body.id],
+    );
+    assert.equal((await api(accessPath, null, owner, localOrigin)).status, 200);
     await t.test(
       "Tenants modal, profile, mobile list and tenant-specific login",
       { skip: process.env.SCHOLAR_TENANTS_E2E !== "1" },
@@ -398,6 +485,7 @@ test(
           fullPage: true,
         });
         const tenantPage = await browser.newPage();
+        await tenantPage.clock.install();
         await tenantPage.goto(`http://nova.localhost:${webPort}`);
         await expect(
           tenantPage.getByRole("heading", {
@@ -421,6 +509,35 @@ test(
             name: "Institution setup",
             exact: true,
           }),
+        ).toBeVisible();
+        await tenantPage
+          .getByRole("button", { name: "Students", exact: true })
+          .click();
+        await expect(
+          tenantPage.getByText("Student records", { exact: true }),
+        ).toBeVisible();
+        await expect(
+          tenantPage.getByText("Redeem institution licence", { exact: true }),
+        ).toHaveCount(0);
+        await expect(
+          tenantPage.getByLabel("Licence key", { exact: true }),
+        ).toHaveCount(0);
+        await pool.query(
+          "UPDATE platform_subscriptions SET status='cancelled' WHERE school_id=(SELECT id FROM schools WHERE slug='nova')",
+        );
+        await tenantPage.clock.runFor(31000);
+        await expect(tenantPage.getByRole("alert")).toContainText(
+          "active subscription",
+        );
+        await expect(
+          tenantPage.getByText("Student records", { exact: true }),
+        ).toHaveCount(0);
+        await pool.query(
+          "UPDATE platform_subscriptions SET status='trial' WHERE school_id=(SELECT id FROM schools WHERE slug='nova')",
+        );
+        await tenantPage.clock.runFor(31000);
+        await expect(
+          tenantPage.getByText("Student records", { exact: true }),
         ).toBeVisible();
       },
     );

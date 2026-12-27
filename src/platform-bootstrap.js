@@ -9,7 +9,7 @@ export async function bootstrapPlatformOperator(pool, input) {
   v.fields(input, ["email", "name", "password", "reason"]);
   const email = v.email(input.email),
     name = v.text(input.name, 100),
-    password = v.password(input.password),
+    password = v.operatorPassword(input.password),
     reason = v.text(input.reason, 1000);
   return transaction(pool, async (c) => {
     await c.query("SELECT pg_advisory_xact_lock(739124,808)");

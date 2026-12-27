@@ -29,7 +29,7 @@ Optional cross-app browser tests: npm.cmd run test:ui:platform and npm.cmd run t
 
 Only pg is needed at runtime. Embedded PostgreSQL and Playwright are development/test dependencies. A production install may use npm.cmd ci --omit=dev and npm.cmd start against its configured PostgreSQL instance. No client build is performed by SERVER.
 
-Platform billing: migration 018 adds immutable invoices, manual payments/reversals and single-use licence keys. Operators use `/admin/platform`; owner redemption uses `/web/subscription/redeem` with tenant-session and CSRF checks, even when subscription access is blocked. Recording a payment does not activate coverage or transfer money. Run `npm.cmd run test:billing` for the isolated billing suite; `npm.cmd run test:recovery` also restores populated billing data. See [Web 10 workflow](../docs/WEB-10-BILLING-LICENCES.md).
+Platform billing retains invoices and manual payment history. Migration 027 creates one immutable internal licence identifier per tenant, including existing tenants. Client redemption is removed (HTTP 410). Tenant data requests enforce licensing, active membership, suspension and subscription coverage; GET /web/access supports periodic browser checks. See [Internal tenant licensing](../docs/INTERNAL-TENANT-LICENSING.md).
 
 Platform monitoring: operator-only GET `/admin/monitoring/summary`, `/admin/monitoring/tenants` and `/admin/monitoring/tenant` provide exact billing totals, filtered institution metadata and bounded tenant-specific commercial/activity histories. No institution operational records or authentication secrets are returned. Run `npm.cmd run test:monitoring`; see [Web 11](../docs/WEB-11-MONITORING.md). This read-only phase needs no migration beyond 018.
 
@@ -57,6 +57,6 @@ Web 22 adds Completion review under Academic review, curriculum policy assignmen
 
 Tenant management now uses Tenants ? New tenant, with immediate owner access, an editable suggested slug, a free-trial option and tenant-scoped local subdomains. Owner activation is no longer part of the UI. See ../docs/TENANT-MANAGEMENT.md.
 
-Local test client: run npm run dev:tenant in SERVER to create/reuse a development tenant, Super Admin login and a real redeemed licence. Credentials and stable IDs live in ignored SERVER/.env.development-tenant.local. See ../docs/LOCAL-DEVELOPMENT-TENANT.md.
+Local test client: npm run dev:tenant creates/reuses a development tenant, Super Admin login, permanent internal licence and direct development coverage. Credentials and stable IDs live in ignored .env.development-tenant.local. Existing records and passwords are preserved. See [Local tenant](../docs/LOCAL-DEVELOPMENT-TENANT.md).
 
 Institution appearance: migration 025, school-scoped API and atomic audit receipts. See [Appearance](../docs/INSTITUTION-APPEARANCE.md); verify with npm run test:appearance or npm run test:ui:appearance.

@@ -10,6 +10,7 @@ import { postgresFixture } from "./postgres-fixture.js";
 import { migrate, loadMigrations } from "../src/database.js";
 import { createService } from "../src/service.js";
 import { createOfflineSigner } from "../src/offline-signer.js";
+import { members } from "./member-fixture.js";
 
 test(
   "admissions lifecycle, atomic conversion and scoped authorization",
@@ -486,11 +487,11 @@ test(
           "academic_admin",
         ]) {
           const email = role + "@admission.test";
-          const invite = await service.inviteWorkspace(token, s, {
+          const invite = await members(pool).inviteWorkspace(token, s, {
             email,
             assignment: { workspace: "admin", role, scopeIds: [] },
           });
-          await service.acceptInvitation({
+          await members(pool).acceptInvitation({
             invitationToken: invite.invitationToken,
             name: role,
             password,

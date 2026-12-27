@@ -10,6 +10,7 @@ import { loadOfflineSigner } from '../src/offline-signer.js';
 import { createApp } from '../src/app.js';
 import { createCloudAccount, createHttpTransport } from '../test-support/sync-engine/src/index.js';
 import { openLocalStore } from '../test-support/database-sqlite/src/index.js';
+import { members } from './member-fixture.js';
 
 test('Phase 5 school workflow, authorization and domain conflicts across real databases', { timeout: 180_000 }, async (t) => {
   const { pool, directory, cleanup } = await postgresFixture(t);
@@ -45,8 +46,8 @@ test('Phase 5 school workflow, authorization and domain conflicts across real da
   }
   const a = device('owner'); const b = device('staff');
   await a.connect(); await a.account.sync();
-  const invitation = await service.invite(a.vault.read().accessToken, school.schoolId, { email: 'staff@school.example.test', role: 'staff' });
-  const staff = await service.acceptInvitation({ invitationToken: invitation.invitationToken, name: 'Registrar', password });
+  const invitation = await members(pool).invite(a.vault.read().accessToken, school.schoolId, { email: 'staff@school.example.test', role: 'staff' });
+  const staff = await members(pool).acceptInvitation({ invitationToken: invitation.invitationToken, name: 'Registrar', password });
   await b.connect('staff@school.example.test'); await b.account.sync();
   let year, classroom, unlimited, student, guardian, admission;
   const studentPayload = (number, name = 'Learner') => ({ admissionNumber: number, firstName: name, lastName: 'Test', birthDate: '2018-02-28', active: true });

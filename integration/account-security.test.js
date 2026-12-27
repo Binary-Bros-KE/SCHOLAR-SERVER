@@ -328,71 +328,49 @@ test(
       },
     );
     await t.test(
-      "owner invitations queue locally in the same audited transaction and remain single-use",
+      "owner activation is gone: onboarding commands are refused and nothing is queued",
       async () => {
-        const id = randomUUID();
-        const input = {
-          operationId: randomUUID(),
-          subjectId: id,
-          action: "onboarding.create",
-          input: {
-            schoolName: "Invited institution",
-            ownerEmail: "invited@security.test",
-            verified: true,
-            reason: "Verified owner",
-          },
-        };
-        const r = await ok(
-          await api(initial, "/admin/platform/commands", input),
-        );
-        const message = (
-          await pool.query(
-            "SELECT * FROM account_outbox WHERE kind='owner-activation' AND recipient='invited@security.test'",
-          )
-        ).rows[0];
-        assert.equal(
-          unseal(securityKey, "outbox:" + message.id, message.payload_encrypted)
-            .token,
-          r.activationToken,
-        );
-        assert.ok(!JSON.stringify(message).includes(r.activationToken));
-        await ok(await api(initial, "/admin/platform/commands", input));
+        for (const action of [
+          "onboarding.create",
+          "onboarding.reissue",
+          "onboarding.revoke",
+        ])
+          assert.equal(
+            (
+              await api(initial, "/admin/platform/commands", {
+                operationId: randomUUID(),
+                subjectId: randomUUID(),
+                action,
+                input: {
+                  schoolName: "Invited institution",
+                  ownerEmail: "invited@security.test",
+                  verified: true,
+                  version: 1,
+                  reason: "Verified owner",
+                },
+              })
+            ).status,
+            400,
+          );
         assert.equal(
           (
             await pool.query(
               "SELECT count(*) FROM account_outbox WHERE recipient='invited@security.test'",
             )
           ).rows[0].count,
-          "1",
+          "0",
         );
-        await pool.query(
-          "CREATE FUNCTION fail_security_outbox() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'fixture delivery failure'; END $$; CREATE TRIGGER fail_security_outbox BEFORE INSERT ON account_outbox FOR EACH ROW EXECUTE FUNCTION fail_security_outbox()",
-        );
-        const failedId = randomUUID();
-        try {
-          assert.equal(
+        // The route no longer exists; unknown web routes require a session.
+        assert.ok(
+          [401, 404].includes(
             (
-              await api(initial, "/admin/platform/commands", {
-                ...input,
-                operationId: randomUUID(),
-                subjectId: failedId,
-                input: { ...input.input, ownerEmail: "rollback@security.test" },
+              await publicPost("/web/auth/activate-owner", {
+                activationToken: "x".repeat(43),
+                name: "Owner",
+                password: "Owner Password Long Enough!",
               })
             ).status,
-            500,
-          );
-        } finally {
-          await pool.query(
-            "DROP TRIGGER fail_security_outbox ON account_outbox; DROP FUNCTION fail_security_outbox()",
-          );
-        }
-        assert.equal(
-          (
-            await pool.query("SELECT * FROM platform_onboardings WHERE id=$1", [
-              failedId,
-            ])
-          ).rowCount,
-          0,
+          ),
         );
         assert.equal(
           (

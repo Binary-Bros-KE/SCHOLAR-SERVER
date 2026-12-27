@@ -175,12 +175,6 @@ test(
       version: 1,
       reason: "Beta institution review",
     });
-    const onboarding = await command("onboarding.create", randomUUID(), {
-      schoolName: "Pending college",
-      ownerEmail: "pending@monitor.test",
-      verified: true,
-      reason: "Verified request",
-    });
     await t.test(
       "platform audiences, origins and current operator grants guard every monitoring route",
       async () => {
@@ -211,7 +205,6 @@ test(
           404,
         );
         const text = JSON.stringify(await summary());
-        assert.ok(!text.includes(onboarding.activationToken));
         assert.doesNotMatch(
           text,
           /password_hash|token_hash|csrfToken|activationToken|licenceKey/,
@@ -236,10 +229,7 @@ test(
           "2",
         );
         assert.equal(s.attention.expiring_seven_days, "1");
-        assert.equal(
-          s.onboarding.find((r) => r.status === "pending").count,
-          "1",
-        );
+        assert.equal(s.onboarding, undefined);
         assert.deepEqual(s.money, [
           {
             currency: "KES",
@@ -358,28 +348,17 @@ test(
           JSON.stringify(alpha),
           /password_hash|token_hash|activationToken|licenceKey|student|guardian|staff/i,
         );
+        // Owner onboarding history is no longer a tenant section.
         assert.equal(
           (
             await get(
-              "/admin/monitoring/tenant?schoolId=" + onboarding.schoolId,
+              "/admin/monitoring/tenant?schoolId=" +
+                a.schoolId +
+                "&section=onboardings",
             )
           ).status,
-          404,
+          400,
         );
-        await service.activateOwner({
-          activationToken: onboarding.activationToken,
-          name: "Pending owner",
-          password,
-        });
-        const handoffs = await detail(onboarding.schoolId, "onboardings");
-        assert.equal(handoffs.rows[0].status, "activated");
-        assert.equal(handoffs.tenant.subscription_status, "required");
-        assert.ok(
-          !JSON.stringify(handoffs).includes(onboarding.activationToken),
-        );
-        const events = (await detail(onboarding.schoolId)).rows;
-        assert.ok(events.some((r) => r.event === "onboarding.create"));
-        assert.ok(events.some((r) => r.event === "owner.activated"));
         const licenceInvoice = randomUUID();
         await command("invoice.issue", licenceInvoice, {
           ...invoiceInput,

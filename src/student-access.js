@@ -1,10 +1,11 @@
-import { randomUUID, createHash } from "node:crypto";
-import { issueToken, hashToken } from "./security.js";
+import { createHash } from "node:crypto";
+import { requireSingleWorkspace } from "./single-workspace.js";
 import * as v from "./validation.js";
 import { fail } from "./errors.js";
 import { authorizeWebAdmin } from "./web-context.js";
 import { canonicalAcademic } from "./domain/academics.js";
-export function createStudentAccessService(pool, { withSchool, deliver }) {
+// Admission creates each student's login; this only links an existing account or revokes access.
+export function createStudentAccessService(pool, { withSchool }) {
   return {
     async webStudentAccess(token, s, context, input) {
       v.fields(
@@ -14,7 +15,7 @@ export function createStudentAccessService(pool, { withSchool, deliver }) {
       );
       v.uuid(input.operationId);
       v.uuid(input.studentId);
-      if (!["invite", "link", "revoke"].includes(input.action))
+      if (!["link", "revoke"].includes(input.action))
         fail(400, "INVALID_INPUT");
       v.text(input.reason, 2000);
       return withSchool(
@@ -60,10 +61,6 @@ export function createStudentAccessService(pool, { withSchool, deliver }) {
             )
           ).rows[0];
           let result = {};
-          await c.query(
-            "UPDATE invitations SET revoked_at=now() WHERE school_id=$1 AND accepted_at IS NULL AND revoked_at IS NULL AND workspace_payload->>'workspace'='student' AND workspace_payload->'scopeIds' @> $2::jsonb",
-            [s, JSON.stringify([input.studentId])],
-          );
           if (input.action === "revoke") {
             if (linked) {
               await c.query(
@@ -85,46 +82,7 @@ export function createStudentAccessService(pool, { withSchool, deliver }) {
             if (!person.payload.active)
               fail(409, "REGISTRATION_STUDENT_INACTIVE");
             const email = v.email(input.email);
-            if (input.action === "invite") {
-              if (
-                (
-                  await c.query(
-                    "SELECT 1 FROM users u JOIN memberships m ON m.user_id=u.id WHERE m.school_id=$1 AND u.email=$2",
-                    [s, email],
-                  )
-                ).rowCount
-              )
-                fail(409, "MEMBERSHIP_EXISTS");
-              const invitationToken = issueToken(),
-                invitationId = randomUUID();
-              await c.query(
-                "INSERT INTO invitations(id,school_id,email,role,token_hash,created_by,expires_at,workspace_payload) VALUES($1,$2,$3,'staff',$4,$5,now()+interval '24 hours',$6)",
-                [
-                  invitationId,
-                  s,
-                  email,
-                  hashToken(invitationToken),
-                  user.user_id,
-                  {
-                    workspace: "student",
-                    role: "student",
-                    scopeIds: [input.studentId],
-                  },
-                ],
-              );
-              await deliver(c, {
-                recipient: email,
-                kind: "student-activation",
-                token: invitationToken,
-                schoolId: s,
-                expiresAt: new Date(Date.now() + 86400000),
-              });
-              result = {
-                invitationId,
-                invitationToken,
-                delivery: "operator-handoff",
-              };
-            } else {
+            {
               const target = (
                 await c.query(
                   "SELECT u.id FROM users u JOIN memberships m ON m.user_id=u.id WHERE m.school_id=$1 AND m.active AND u.email=$2",
@@ -141,6 +99,7 @@ export function createStudentAccessService(pool, { withSchool, deliver }) {
                 ).rowCount
               )
                 fail(409, "STUDENT_ACCOUNT_EXISTS");
+              await requireSingleWorkspace(c, s, target.id, "student");
               await c.query(
                 "INSERT INTO workspace_assignments(school_id,user_id,workspace,role,scope_ids) VALUES($1,$2,'student','student',ARRAY[$3::uuid])",
                 [s, target.id, input.studentId],
@@ -162,11 +121,9 @@ export function createStudentAccessService(pool, { withSchool, deliver }) {
               { reason: input.reason },
             ],
           );
-          const stored = { ...result };
-          delete stored.invitationToken;
           await c.query(
             "INSERT INTO registration_commands(school_id,operation_id,actor_id,request_hash,response) VALUES($1,$2,$3,$4,$5)",
-            [s, input.operationId, user.user_id, hash, stored],
+            [s, input.operationId, user.user_id, hash, result],
           );
           return result;
         },

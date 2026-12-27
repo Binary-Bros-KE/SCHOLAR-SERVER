@@ -9,6 +9,7 @@ import { spawn } from "node:child_process";
 import { resolve } from "node:path";
 import { mkdir } from "node:fs/promises";
 import { createServer } from "node:net";
+import { members } from "./member-fixture.js";
 test(
   "online student profiles, registration and lifecycle are tenant scoped and transactional",
   { timeout: 300000 },
@@ -346,7 +347,7 @@ test(
           "tutor",
         ]) {
           const email = role + "@registration.test",
-            invite = await service.inviteWorkspace(token, s, {
+            invite = await members(pool).inviteWorkspace(token, s, {
               email,
               assignment: {
                 workspace: role === "tutor" ? "tutor" : "admin",
@@ -354,7 +355,7 @@ test(
                 scopeIds: [],
               },
             });
-          await service.acceptInvitation({
+          await members(pool).acceptInvitation({
             invitationToken: invite.invitationToken,
             name: role,
             password,
@@ -474,17 +475,15 @@ test(
     await t.test(
       "activation is explicit and concurrent course enrollment never oversells a seat",
       async () => {
-        const pending = await ok(
-          await api(ownerA, s, "/web/work-queues", {
-            query: { queue: "registration" },
-          }),
-        );
-        assert.equal(
-          pending.records.some(
-            (x) => x.registration_id === first.registrationId,
-          ),
-          true,
-        );
+        // Registrations wait as pending until a Registrar activates the program.
+        const status = async (id) =>
+          (
+            await pool.query(
+              "SELECT status FROM student_program_registrations WHERE school_id=$1 AND id=$2",
+              [s, id],
+            )
+          ).rows[0].status;
+        assert.equal(await status(first.registrationId), "pending_registration");
         assert.equal(
           (
             await command("course.enroll", randomUUID(), {
@@ -503,17 +502,7 @@ test(
               reason: "Documents and program reviewed",
             }),
           );
-        const activated = await ok(
-          await api(ownerA, s, "/web/work-queues", {
-            query: { queue: "registration" },
-          }),
-        );
-        assert.equal(
-          activated.records.some(
-            (x) => x.registration_id === first.registrationId,
-          ),
-          false,
-        );
+        assert.equal(await status(first.registrationId), "active");
         const today = new Intl.DateTimeFormat("en-CA", {
           timeZone: "Africa/Nairobi",
           year: "numeric",

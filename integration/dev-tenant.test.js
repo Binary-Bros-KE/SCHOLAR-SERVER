@@ -5,14 +5,13 @@ import { postgresFixture } from "./postgres-fixture.js";
 import { migrate } from "../src/database.js";
 import { createService } from "../src/service.js";
 import { createApp } from "../src/app.js";
-import { hashToken } from "../src/security.js";
 import {
   assertDevelopmentDatabase,
   newDevelopmentTenant,
   setupDevelopmentTenant,
 } from "../scripts/lib/development-tenant.mjs";
 test(
-  "local fixture uses real owner sessions, hashed licence redemption and stable idempotent records",
+  "local fixture uses permanent tenant licensing, direct coverage and stable idempotent records",
   { timeout: 120000 },
   async (t) => {
     const { pool, cleanup } = await postgresFixture(t);
@@ -25,8 +24,7 @@ test(
       "schools",
       "users",
       "platform_plans",
-      "platform_invoices",
-      "platform_licences",
+      "tenant_licences",
       "platform_subscriptions",
     ])
       assert.equal(
@@ -34,11 +32,11 @@ test(
         1,
         table + " remains singular",
       );
-    const licence = (
-      await pool.query("SELECT token_hash,redeemed_at FROM platform_licences")
-    ).rows[0];
-    assert.equal(licence.token_hash, hashToken(config.SCHOLAR_DEV_LICENCE_KEY));
-    assert.ok(licence.redeemed_at);
+    for (const table of ["platform_invoices", "platform_licences"])
+      assert.equal(
+        (await pool.query(`SELECT count(*)::int AS n FROM ${table}`)).rows[0].n,
+        0,
+      );
     const subscription = (
       await pool.query("SELECT version,status FROM platform_subscriptions")
     ).rows[0];

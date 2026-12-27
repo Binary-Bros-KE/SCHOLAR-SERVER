@@ -30,7 +30,7 @@ try {
   await migrate(pool);
   const result = await setupDevelopmentTenant(pool, config);
   console.log(
-    `Development tenant ready: ${result.schoolId}\nOpen http://${result.slug}.localhost:5173\nOwner email: ${result.email}\nPassword, tenant ID and licence key: SERVER/${file}\nCoverage ends: ${result.endsAt}\nExisting data and passwords are preserved on repeat runs.`,
+    `Development tenant ready: ${result.schoolId}\nOpen http://${result.slug}.localhost:5173\nOwner email: ${result.email}\nPassword and tenant ID: SERVER/${file}\nPermanent licence key: ADMIN > Tenants > tenant profile\nCoverage ends: ${result.endsAt}\nExisting data and passwords are preserved on repeat runs.`,
   );
 } catch (e) {
   console.error(

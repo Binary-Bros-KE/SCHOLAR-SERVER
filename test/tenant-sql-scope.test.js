@@ -21,12 +21,17 @@ const platformModules = new Set([
 
 // Deliberate exceptions: [file, distinctive SQL fragment, why it is safe].
 const allowed = [
-  ["service.js", "SELECT * FROM invitations WHERE token_hash", "Invitation acceptance is located by its secret token, then locks the invitation's own school."],
-  ["service.js", "UPDATE invitations SET accepted_at = now() WHERE id = $1", "Updates the invitation row already selected by token."],
   ["web-service.js", "SELECT count(*) FROM memberships WHERE user_id=$1", "Counts the identity's institutions to refuse shared-identity recovery."],
   ["workspaces.js", "SELECT count(*) FROM memberships WHERE user_id=$1", "Counts the identity's institutions to refuse shared-identity recovery."],
+  ["staff.js", "SELECT count(*) FROM memberships WHERE user_id=$1", "Counts the identity's institutions so a shared login's email or password is never changed from one tenant."],
   ["workspaces.js", "UPDATE devices SET revoked_at=COALESCE(revoked_at,now()) WHERE user_id=$1", "Password recovery revokes the identity's devices everywhere."],
   ["workspaces.js", "UPDATE memberships SET access_revision=access_revision+1 WHERE user_id=$1", "Password recovery invalidates the identity's offline grants everywhere."],
+  // The account outbox is the identity-level delivery queue (school_id may be NULL); the sender
+  // runs as the owning role and picks the recipient's own institution to send through.
+  ["application-mail.js", "FROM account_outbox WHERE kind='password-recovery' AND sent_at IS NULL", "Claims due recovery codes across institutions for delivery."],
+  ["application-mail.js", "UPDATE account_outbox SET attempts=attempts+1 WHERE id=$1", "Counts a delivery attempt on a claimed outbox row."],
+  ["application-mail.js", "UPDATE account_outbox SET sent_at=now(),last_error=NULL WHERE id=$1", "Records a sent outbox row."],
+  ["application-mail.js", "UPDATE account_outbox SET last_error=$2 WHERE id=$1", "Records why an outbox row could not be sent."],
 ];
 
 function tenantTables() {
@@ -101,7 +106,7 @@ test("tenant tables are discovered from migrations", () => {
 test("the scanner reads statements through comments and nested templates", () => {
   const found = statements();
   assert.ok(found.length > 300, `only ${found.length} statements found`);
-  assert.ok(found.some((s) => s.sql.startsWith("SELECT * FROM invitations WHERE token_hash")));
+  assert.ok(found.some((s) => s.sql.startsWith("UPDATE memberships SET role = COALESCE($3, role)")));
   assert.deepEqual(
     literals("// it's\nq(`a ${x ? `SELECT 1` : 'b'} c`); /* \" */ q(\"SELECT 2\")").map((l) => l.text),
     ["SELECT 1", "b", "a ${x ? `SELECT 1` : 'b'} c", "SELECT 2"],

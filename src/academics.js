@@ -1,4 +1,3 @@
-import { progressionClosureEvidence } from "./progression.js";
 import { createHash, randomUUID } from "node:crypto";
 import { fail } from "./errors.js";
 import * as v from "./validation.js";
@@ -106,8 +105,6 @@ export function createAcademicService(pool, { withSchool }) {
         JSON.stringify(canonicalAcademic({ ...old.payload, status: "closed" }))
       )
         fail(409, "STALE_PROGRESSION_REVIEW");
-      const review = await progressionClosureEvidence(c, schoolId, id);
-      if (!review.ready) fail(409, "SEMESTER_CLOSE_BLOCKED");
     }
     if (
       old &&

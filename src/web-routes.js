@@ -1,8 +1,16 @@
 import { timingSafeEqual } from "node:crypto";
 import { fail } from "./errors.js";
+import { operatorPassword } from "./validation.js";
 import { webContext } from "./web-context.js";
 import { tenantRequestOrigin } from "./tenant-origin.js";
 const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
+// One dashboard per person and institution: the owner's own access first, then admin, tutor, student.
+function singleDashboard(choices) {
+  const rank = (c) => (c.legacy ? 0 : ["admin", "tutor", "student"].indexOf(c.workspace) + 1);
+  return [...choices]
+    .sort((x, y) => rank(x) - rank(y))
+    .filter((c, i, all) => all.findIndex((d) => d.schoolId === c.schoolId) === i);
+}
 export function createWebRoutes({
   service,
   origin,
@@ -95,29 +103,45 @@ export function createWebRoutes({
     const token = matches[0]?.[1];
     if (method === "POST" && request.headers.origin !== expectedOrigin)
       fail(403, "ORIGIN_REQUIRED");
+    // Anyone can check a certificate number, e.g. an employer reading a CV.
+    if (!platform && method === "GET" && path === "/web/public/certificates") {
+      const slug = url.searchParams.get("slug");
+      if (tenant && tenant.slug !== slug) fail(403, "TENANT_CONTEXT_MISMATCH");
+      limitAuth(request);
+      send(200, await service.verifyCertificate(slug, url.searchParams.get("number")));
+      return true;
+    }
+    if (
+      !platform &&
+      path === "/web/public/applications" &&
+      ["GET", "POST"].includes(method)
+    ) {
+      const slug = url.searchParams.get("slug");
+      if (tenant && tenant.slug !== slug) fail(403, "TENANT_CONTEXT_MISMATCH");
+      if (method === "POST") limitAuth(request);
+      send(
+        method === "POST" ? 201 : 200,
+        await (method === "POST"
+          ? service.submitPublicApplication(
+              slug,
+              await readBody(request, 32768),
+            )
+          : service.publicApplicationForm(slug)),
+      );
+      return true;
+    }
     if (method === "POST" && path === "/web/auth/request-recovery") {
       limitAuth(request);
       send(200, await service.requestAccountRecovery(await readBody(request)));
       return true;
     }
-    if (
-      method === "POST" &&
-      [
-        "/web/auth/activate",
-        "/web/auth/recover",
-        "/web/auth/activate-owner",
-      ].includes(path)
-    ) {
+    // Accounts are created ready to use, so the only token flow left is password recovery.
+    if (method === "POST" && path === "/web/auth/recover") {
       limitAuth(request);
       const input = await readBody(request);
-      send(
-        200,
-        await (path.endsWith("activate-owner")
-          ? service.activateOwner(input)
-          : path.endsWith("activate")
-            ? service.acceptInvitation(input)
-            : service.recoverPassword(input)),
-      );
+      // Operators reset their own password here too; theirs must stay long.
+      if (platform) operatorPassword(input?.password);
+      send(200, await service.recoverPassword(input));
       return true;
     }
     if (method === "POST" && path === "/web/auth/login") {
@@ -188,10 +212,12 @@ export function createWebRoutes({
         user: browser.user,
         csrfToken: browser.csrfToken,
         platformOperator: false,
-        choices: result.choices.filter(
-          (c) =>
-            (!c.legacy || c.role === "owner") &&
-            (!tenant || c.schoolId === tenant.id),
+        choices: singleDashboard(
+          result.choices.filter(
+            (c) =>
+              (!c.legacy || c.role === "owner") &&
+              (!tenant || c.schoolId === tenant.id),
+          ),
         ),
         ...(tenant
           ? {
@@ -285,16 +311,23 @@ export function createWebRoutes({
       send(200, await service.platformCommand(token, await readBody(request)));
       return true;
     }
-    if (method === "POST" && path === "/web/subscription/redeem") {
-      limitAuth(request);
-      send(200, await service.redeemLicence(token, await readBody(request)));
-      return true;
-    }
+    if (path === "/web/subscription/redeem")
+      fail(410, "LICENCE_REDEMPTION_REMOVED");
     const context = webContext(
       url.searchParams.get("workspace"),
       url.searchParams.get("legacy") === "true",
     );
     const schoolId = url.searchParams.get("schoolId");
+    if (method === "GET" && path === "/web/access") {
+      send(
+        200,
+        await service.webAccess(token, schoolId, {
+          workspace: context.workspace,
+          legacy: context.legacy,
+        }),
+      );
+      return true;
+    }
     if (method === "GET" && path === "/web/appearance") {
       send(200, await service.appearance(token, schoolId, context));
       return true;
@@ -307,6 +340,270 @@ export function createWebRoutes({
           schoolId,
           context,
           await readBody(request, 8192),
+        ),
+      );
+      return true;
+    }
+    if (method === "GET" && path === "/web/institution") {
+      send(200, await service.institution(token, schoolId, context));
+      return true;
+    }
+    if (method === "POST" && path === "/web/institution/commands") {
+      send(
+        200,
+        await service.institutionSave(
+          token,
+          schoolId,
+          context,
+          await readBody(request, 1048576),
+        ),
+      );
+      return true;
+    }
+    if (method === "GET" && path === "/web/student-admissions/form") {
+      send(200, await service.studentAdmissionForm(token, schoolId, context));
+      return true;
+    }
+    if (method === "GET" && path === "/web/applications") {
+      send(
+        200,
+        await service.applications(token, schoolId, context, {
+          offset: url.searchParams.get("offset"),
+          search: url.searchParams.get("search") ?? "",
+          status: url.searchParams.get("status") ?? "",
+        }),
+      );
+      return true;
+    }
+    if (method === "GET" && path === "/web/cohorts") {
+      send(
+        200,
+        await service.cohorts(token, schoolId, context, {
+          status: url.searchParams.get("status") ?? "",
+          search: url.searchParams.get("search") ?? "",
+          courseId: url.searchParams.get("courseId") || null,
+        }),
+      );
+      return true;
+    }
+    if (method === "GET" && path === "/web/cohorts/detail") {
+      send(200, await service.cohortDetail(token, schoolId, context, url.searchParams.get("id")));
+      return true;
+    }
+    if (method === "GET" && path === "/web/cohorts/candidates") {
+      send(
+        200,
+        await service.cohortCandidates(token, schoolId, context, url.searchParams.get("id"), url.searchParams.get("search") ?? ""),
+      );
+      return true;
+    }
+    if (method === "POST" && path === "/web/cohorts/commands") {
+      send(200, await service.cohortCommand(token, schoolId, context, await readBody(request, 32768)));
+      return true;
+    }
+    // The tutor's classroom and the student's learning view, both built on cohorts.
+    const classroomReads = {
+      "/web/classroom": (q) => service.classroom(token, schoolId, context),
+      "/web/classroom/cohort": (q) => service.classroomCohort(token, schoolId, context, q.get("id")),
+      "/web/classroom/lessons": (q) =>
+        service.classroomLessons(token, schoolId, context, { from: q.get("from"), to: q.get("to"), cohortId: q.get("cohortId") || null }),
+      "/web/classroom/lesson": (q) => service.classroomLesson(token, schoolId, context, q.get("id")),
+      "/web/classroom/quiz": (q) => service.classroomQuiz(token, schoolId, context, q.get("id")),
+      "/web/classroom/submission": (q) => service.classroomSubmission(token, schoolId, context, q.get("id")),
+      "/web/learning": (q) => service.learning(token, schoolId, context),
+      "/web/learning/quiz": (q) => service.learningQuiz(token, schoolId, context, q.get("id")),
+      "/web/profile": (q) => service.profile(token, schoolId, context),
+      "/web/fees": (q) => service.fees(token, schoolId, context, { filter: q.get("filter") ?? "", search: q.get("search") ?? "", offset: q.get("offset") }),
+      "/web/fees/statement": (q) => service.feeStatement(token, schoolId, context, q.get("id")),
+      "/web/my-fees": (q) => service.myFees(token, schoolId, context),
+      "/web/graduation": (q) => service.graduationCohorts(token, schoolId, context),
+      "/web/graduation/cohort": (q) => service.graduationCohort(token, schoolId, context, q.get("id")),
+      "/web/alumni": (q) => service.alumni(token, schoolId, context, { search: q.get("search") ?? "", status: q.get("status") ?? "", offset: q.get("offset") }),
+      "/web/certificates/detail": (q) => service.certificate(token, schoolId, context, q.get("id")),
+      "/web/my-certificates": (q) => service.myCertificates(token, schoolId, context),
+      "/web/dashboard": (q) => service.adminDashboard(token, schoolId, context),
+      "/web/reports": (q) => service.reports(token, schoolId, context),
+      "/web/notifications": (q) => service.notifications(token, schoolId, context),
+      "/web/student-documents": (q) => service.studentDocuments(token, schoolId, context, q.get("studentId")),
+    };
+    if (method === "GET" && classroomReads[path]) {
+      send(200, await classroomReads[path](url.searchParams));
+      return true;
+    }
+    if (method === "POST" && path === "/web/classroom/commands") {
+      send(200, await service.classroomCommand(token, schoolId, context, await readBody(request, 262144)));
+      return true;
+    }
+    if (method === "POST" && path === "/web/learning/commands") {
+      send(200, await service.learningCommand(token, schoolId, context, await readBody(request, 262144)));
+      return true;
+    }
+    if (method === "GET" && path === "/web/student-documents/file") {
+      const file = await service.studentDocumentFile(token, schoolId, context, url.searchParams.get("id"));
+      response.setHeader("Content-Type", file.contentType);
+      response.setHeader("Content-Length", file.data.length);
+      response.setHeader("X-Content-Type-Options", "nosniff");
+      response.setHeader("Cache-Control", "private, no-store");
+      response.setHeader(
+        "Content-Disposition",
+        `${url.searchParams.get("download") === "1" ? "attachment" : "inline"}; filename="${file.name.replace(/[^\w.\- ]/g, "_")}"; filename*=UTF-8''${encodeURIComponent(file.name)}`,
+      );
+      response.writeHead(200);
+      response.end(file.data);
+      return true;
+    }
+    if (method === "POST" && path === "/web/student-documents/commands") {
+      send(200, await service.studentDocumentCommand(token, schoolId, context, await readBody(request, 4718592)));
+      return true;
+    }
+    if (method === "POST" && path === "/web/notifications/commands") {
+      send(200, await service.notificationCommand(token, schoolId, context, await readBody(request, 8192)));
+      return true;
+    }
+    if (method === "POST" && path === "/web/graduation/commands") {
+      send(200, await service.graduationCommand(token, schoolId, context, await readBody(request, 65536)));
+      return true;
+    }
+    if (method === "POST" && path === "/web/fees/commands") {
+      send(200, await service.feeCommand(token, schoolId, context, await readBody(request, 8192)));
+      return true;
+    }
+    if (method === "POST" && path === "/web/profile/commands") {
+      send(200, await service.profileCommand(token, schoolId, context, await readBody(request, 262144)));
+      return true;
+    }
+    if (method === "GET" && path === "/web/staff") {
+      send(
+        200,
+        await service.staffDirectory(token, schoolId, context, {
+          offset: url.searchParams.get("offset"),
+          search: url.searchParams.get("search") ?? "",
+          status: url.searchParams.get("status") ?? "",
+          type: url.searchParams.get("type") ?? "",
+        }),
+      );
+      return true;
+    }
+    if (method === "POST" && path === "/web/staff/commands") {
+      send(200, await service.staffCommand(token, schoolId, context, await readBody(request, 16384)));
+      return true;
+    }
+    if (method === "GET" && path === "/web/student-directory") {
+      send(
+        200,
+        await service.adminStudents(token, schoolId, context, {
+          offset: url.searchParams.get("offset"),
+          search: url.searchParams.get("search") ?? "",
+          status: url.searchParams.get("status") ?? "",
+        }),
+      );
+      return true;
+    }
+    if (method === "GET" && path === "/web/student-directory/detail") {
+      send(
+        200,
+        await service.adminStudentDetail(token, schoolId, context, url.searchParams.get("id")),
+      );
+      return true;
+    }
+    if (method === "GET" && path === "/web/applications/detail") {
+      send(
+        200,
+        await service.applicationDetail(token, schoolId, context, url.searchParams.get("id")),
+      );
+      return true;
+    }
+    if (method === "POST" && path === "/web/applications/commands") {
+      send(
+        200,
+        await service.applicationCommand(token, schoolId, context, await readBody(request, 16384)),
+      );
+      return true;
+    }
+    if (method === "GET" && path === "/web/transactions") {
+      send(
+        200,
+        await service.transactions(token, schoolId, context, {
+          filter: url.searchParams.get("filter") ?? "",
+          period: url.searchParams.get("period") ?? "",
+          search: url.searchParams.get("search") ?? "",
+          offset: url.searchParams.get("offset"),
+        }),
+      );
+      return true;
+    }
+    if (method === "GET" && path === "/web/payment-methods") {
+      send(200, await service.paymentMethods(token, schoolId, context));
+      return true;
+    }
+    if (method === "POST" && path === "/web/payment-methods/commands") {
+      send(200, await service.paymentMethodCommand(token, schoolId, context, await readBody(request, 8192)));
+      return true;
+    }
+    if (method === "GET" && path === "/web/admission-settings") {
+      send(200, await service.admissionSettings(token, schoolId, context));
+      return true;
+    }
+    if (method === "POST" && path === "/web/admission-settings/commands") {
+      send(
+        200,
+        await service.admissionSettingsSave(token, schoolId, context, await readBody(request, 16384)),
+      );
+      return true;
+    }
+    if (method === "POST" && path === "/web/admission-settings/test-email") {
+      send(
+        200,
+        await service.admissionSettingsTest(token, schoolId, context, await readBody(request, 4096)),
+      );
+      return true;
+    }
+    if (method === "POST" && path === "/web/student-admissions/commands") {
+      send(
+        200,
+        await service.studentAdmissionCommand(
+          token,
+          schoolId,
+          context,
+          await readBody(request, 16384),
+        ),
+      );
+      return true;
+    }
+    if (method === "GET" && path === "/web/courses") {
+      send(200, await service.courses(token, schoolId, context));
+      return true;
+    }
+    if (method === "GET" && path === "/web/courses/students") {
+      send(
+        200,
+        await service.courseStudents(token, schoolId, context, {
+          courseId: url.searchParams.get("courseId"),
+          search: url.searchParams.get("search") ?? "",
+        }),
+      );
+      return true;
+    }
+    if (method === "GET" && path.startsWith("/web/courses/detail/")) {
+      send(
+        200,
+        await service.courseDetail(
+          token,
+          schoolId,
+          context,
+          path.slice("/web/courses/detail/".length),
+        ),
+      );
+      return true;
+    }
+    if (method === "POST" && path === "/web/courses/commands") {
+      send(
+        200,
+        await service.courseCommand(
+          token,
+          schoolId,
+          context,
+          await readBody(request, 32768),
         ),
       );
       return true;
@@ -328,193 +625,6 @@ export function createWebRoutes({
               .map((k) => [k, url.searchParams.get(k)]),
           ),
         ),
-      );
-      return true;
-    }
-    if (method === "GET" && path === "/web/work-queues") {
-      send(
-        200,
-        await service.workQueue(
-          token,
-          schoolId,
-          context,
-          Object.fromEntries(
-            ["queue", "after", "search", "status"]
-              .filter((k) => url.searchParams.has(k))
-              .map((k) => [k, url.searchParams.get(k)]),
-          ),
-        ),
-      );
-      return true;
-    }
-    if (method === "GET" && path === "/web/journey") {
-      send(
-        200,
-        await service.studentJourney(
-          token,
-          schoolId,
-          context,
-          Object.fromEntries(
-            ["kind", "id", "after", "search", "registrationId"]
-              .filter((k) => url.searchParams.has(k))
-              .map((k) => [k, url.searchParams.get(k)]),
-          ),
-        ),
-      );
-      return true;
-    }
-    if (method === "GET" && path === "/web/setup/readiness") {
-      send(
-        200,
-        await service.institutionSetup(token, schoolId, context, {
-          intakeId: url.searchParams.get("intakeId"),
-          after: url.searchParams.get("after"),
-        }),
-      );
-      return true;
-    }
-    if (method === "GET" && path === "/web/completion/catalog") {
-      send(200, await service.completionCatalog(token, schoolId, context));
-      return true;
-    }
-    if (method === "GET" && path === "/web/completion") {
-      send(
-        200,
-        await service.completionReview(token, schoolId, context, {
-          registrationId: url.searchParams.get("registrationId"),
-          search: url.searchParams.get("search") ?? "",
-          after: url.searchParams.get("after"),
-        }),
-      );
-      return true;
-    }
-    if (method === "POST" && path === "/web/completion/commands") {
-      send(
-        200,
-        await service.completionCommand(
-          token,
-          schoolId,
-          context,
-          await readBody(request, 16384),
-        ),
-      );
-      return true;
-    }
-    if (method === "GET" && path === "/web/grading-policies") {
-      send(200, await service.gradingPolicies(token, schoolId, context));
-      return true;
-    }
-    if (
-      method === "POST" &&
-      [
-        "/web/grading-policies/commands",
-        "/web/grading-policies/preview",
-      ].includes(path)
-    ) {
-      const input = await readBody(request, 32768);
-      send(
-        200,
-        await (path.endsWith("/preview")
-          ? service.gradingPreview(token, schoolId, context, input)
-          : service.gradingCommand(token, schoolId, context, input)),
-      );
-      return true;
-    }
-    if (method === "GET" && path === "/web/academic-records") {
-      send(
-        200,
-        await service.academicRecord(token, schoolId, context, {
-          studentId: url.searchParams.get("studentId"),
-          search: url.searchParams.get("search"),
-          after: url.searchParams.get("after"),
-        }),
-      );
-      return true;
-    }
-    if (
-      method === "GET" &&
-      path.startsWith("/web/academic-records/transcript/")
-    ) {
-      send(
-        200,
-        await service.academicTranscript(
-          token,
-          schoolId,
-          context,
-          path.slice("/web/academic-records/transcript/".length),
-        ),
-      );
-      return true;
-    }
-    if (method === "POST" && path === "/web/academic-records/commands") {
-      send(
-        200,
-        await service.academicTranscriptCommand(
-          token,
-          schoolId,
-          context,
-          await readBody(request),
-        ),
-      );
-      return true;
-    }
-    if (method === "GET" && path === "/web/progression/closure") {
-      send(
-        200,
-        await service.progressionClosure(
-          token,
-          schoolId,
-          context,
-          url.searchParams.get("periodId"),
-        ),
-      );
-      return true;
-    }
-    if (method === "POST" && path === "/web/progression/close") {
-      send(
-        200,
-        await service.progressionClose(
-          token,
-          schoolId,
-          context,
-          await readBody(request),
-        ),
-      );
-      return true;
-    }
-    if (method === "GET" && path === "/web/progression") {
-      send(
-        200,
-        await service.progressionReview(token, schoolId, context, {
-          periodId: url.searchParams.get("periodId"),
-          after: url.searchParams.get("after"),
-          search: url.searchParams.get("search"),
-        }),
-      );
-      return true;
-    }
-    if (method === "POST" && path === "/web/progression/commands") {
-      send(
-        200,
-        await service.progressionCommand(
-          token,
-          schoolId,
-          context,
-          await readBody(request),
-        ),
-      );
-      return true;
-    }
-    if (method === "GET" && path === "/web/reports") {
-      const query = Object.fromEntries(
-        ["kind", "after", "search", "status", "from", "to"].map((k) => [
-          k,
-          url.searchParams.get(k) ?? undefined,
-        ]),
-      );
-      send(
-        200,
-        await service.institutionReport(token, schoolId, context, query),
       );
       return true;
     }
@@ -655,45 +765,43 @@ export function createWebRoutes({
       );
       return true;
     }
-    if (
-      method === "GET" &&
-      ["/web/academics", "/web/admissions"].includes(path)
-    ) {
-      const query = {
-        after: url.searchParams.get("after"),
-        revision: url.searchParams.get("revision") ?? undefined,
-      };
+    // The older admissions pipeline creates the programme registrations that Finance and Attendance
+    // still run on. It has no web page; it stays until those modules move to courses and cohorts.
+    if (method === "GET" && path === "/web/admissions") {
       send(
         200,
-        await (path === "/web/academics"
-          ? service.academicCatalog(token, schoolId, context, query)
-          : service.admissionDirectory(token, schoolId, context, query)),
+        await service.admissionDirectory(token, schoolId, context, {
+          after: url.searchParams.get("after"),
+          revision: url.searchParams.get("revision") ?? undefined,
+        }),
       );
       return true;
     }
     if (method === "GET" && path.startsWith("/web/admissions/duplicates/")) {
       send(
         200,
-        await service.admissionDuplicates(
-          token,
-          schoolId,
-          context,
-          path.slice("/web/admissions/duplicates/".length),
-        ),
+        await service.admissionDuplicates(token, schoolId, context, path.slice("/web/admissions/duplicates/".length)),
       );
       return true;
     }
-    if (
-      method === "POST" &&
-      ["/web/academics/commands", "/web/admissions/commands"].includes(path)
-    ) {
-      const academic = path === "/web/academics/commands";
-      const input = await readBody(request, academic ? 1048576 : 131072);
+    if (method === "POST" && path === "/web/admissions/commands") {
+      send(200, await service.admissionCommand(token, schoolId, context, await readBody(request, 131072)));
+      return true;
+    }
+    if (method === "GET" && path === "/web/academics") {
       send(
         200,
-        await (academic
-          ? service.academicCommand(token, schoolId, context, input)
-          : service.admissionCommand(token, schoolId, context, input)),
+        await service.academicCatalog(token, schoolId, context, {
+          after: url.searchParams.get("after"),
+          revision: url.searchParams.get("revision") ?? undefined,
+        }),
+      );
+      return true;
+    }
+    if (method === "POST" && path === "/web/academics/commands") {
+      send(
+        200,
+        await service.academicCommand(token, schoolId, context, await readBody(request, 1048576)),
       );
       return true;
     }
@@ -716,6 +824,7 @@ export function createWebRoutes({
         await service.peopleDirectory(token, schoolId, context, {
           search: url.searchParams.get("search") ?? "",
           after: url.searchParams.get("after"),
+          status: url.searchParams.get("status") ?? "",
         }),
       );
       return true;

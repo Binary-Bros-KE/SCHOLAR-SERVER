@@ -16,14 +16,16 @@ test('row-level security isolates institutions even when a query omits school_id
   const b = await service.provision({ schoolName: 'Beta School', email: 'beta@isolation.example.test', name: 'Beta Owner', password });
   const alpha = await service.login({ email: 'alpha@isolation.example.test', password });
 
-  await t.test('every school_id table enforces a tenant policy', async () => {
+  await t.test('every school_id table enforces a tenant policy or is closed to tenants', async () => {
     const { rows } = await pool.query(`SELECT c.relname AS table, c.relrowsecurity AS rls,
-      EXISTS(SELECT 1 FROM pg_policies p WHERE p.schemaname='public' AND p.tablename=c.relname AND p.policyname='tenant_isolation') AS policy
+      EXISTS(SELECT 1 FROM pg_policies p WHERE p.schemaname='public' AND p.tablename=c.relname AND p.policyname='tenant_isolation') AS policy,
+      has_table_privilege('scholar_tenant', c.oid, 'SELECT,INSERT,UPDATE,DELETE') AS reachable
       FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
       WHERE n.nspname='public' AND c.relkind='r' AND EXISTS(SELECT 1 FROM pg_attribute a WHERE a.attrelid=c.oid AND a.attname='school_id' AND NOT a.attisdropped)
       ORDER BY c.relname`);
     assert.ok(rows.length > 40);
-    const missing = rows.filter((r) => !unrestricted.includes(r.table) && !(r.rls && r.policy)).map((r) => r.table);
+    // Platform-only tables may instead revoke every privilege from scholar_tenant.
+    const missing = rows.filter((r) => !unrestricted.includes(r.table) && r.reachable && !(r.rls && r.policy)).map((r) => r.table);
     assert.deepEqual(missing, [], `Tenant tables without row-level security: ${missing.join(', ')}`);
   });
 

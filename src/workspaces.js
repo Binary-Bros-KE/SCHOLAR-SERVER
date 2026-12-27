@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { requireSingleWorkspace } from "./single-workspace.js";
 import { transaction } from "./database.js";
 import { fail } from "./errors.js";
 import * as validate from "./validation.js";
@@ -169,6 +170,7 @@ export function createWorkspaceService(
         if (!target) fail(404, "NOT_FOUND");
         if (target.role === "owner") fail(403, "OWNER_PROTECTED");
         if (actor.user_id === userId) fail(409, "CANNOT_CHANGE_SELF");
+        await requireSingleWorkspace(c, schoolId, userId, value.workspace);
         await c.query(
           "INSERT INTO workspace_assignments(school_id,user_id,workspace,role,scope_ids) VALUES($1,$2,$3,$4,$5) ON CONFLICT(school_id,user_id,workspace) DO UPDATE SET role=EXCLUDED.role,scope_ids=EXCLUDED.scope_ids",
           [schoolId, userId, value.workspace, value.role, value.scopeIds],
@@ -190,37 +192,6 @@ export function createWorkspaceService(
           value,
         );
         return { userId, ...value };
-      });
-    },
-    async inviteWorkspace(token, schoolId, input, context) {
-      validate.fields(input, ["email", "assignment"]);
-      const email = validate.email(input.email);
-      return within(token, schoolId, async (c, actor, membership) => {
-        await manager(c, schoolId, actor.user_id, membership, context);
-        const value = await checkedInput(c, schoolId, input.assignment);
-        const invitationToken = issueToken(),
-          id = randomUUID();
-        await c.query(
-          "INSERT INTO invitations(id,school_id,email,role,token_hash,created_by,expires_at,workspace_payload) VALUES($1,$2,$3,'staff',$4,$5,now()+interval '24 hours',$6)",
-          [
-            id,
-            schoolId,
-            email,
-            hashToken(invitationToken),
-            actor.user_id,
-            value,
-          ],
-        );
-        await audit(c, schoolId, actor.user_id, "workspace.invited", id, {
-          workspace: value.workspace,
-          role: value.role,
-        });
-        return {
-          id,
-          invitationToken,
-          delivery: "operator-handoff",
-          expiresInHours: 24,
-        };
       });
     },
     async workspaceDevice(token, schoolId, workspace, input) {

@@ -9,6 +9,7 @@ import { spawn } from "node:child_process";
 import { resolve } from "node:path";
 import { mkdir } from "node:fs/promises";
 import { createServer } from "node:net";
+import { members } from "./member-fixture.js";
 test(
   "teaching scopes, attendance, timetable and moderated publication are authoritative",
   { timeout: 300000 },
@@ -353,11 +354,11 @@ test(
       await service.login({ email: "owner-a@admin.test", password })
     ).accessToken;
     async function member(email, workspace, role) {
-      const invite = await service.inviteWorkspace(ownerToken, s, {
+      const invite = await members(pool).inviteWorkspace(ownerToken, s, {
         email,
         assignment: { workspace, role, scopeIds: [] },
       });
-      const result = await service.acceptInvitation({
+      const result = await members(pool).acceptInvitation({
         invitationToken: invite.invitationToken,
         name: role + " " + email.split("@")[0],
         password,
@@ -382,45 +383,41 @@ test(
       api(auth, school, "/web/students/access", { body, ...extra });
     let studentA, studentB;
     await t.test(
-      "browser student invitations are single-use, tenant scoped and keep secrets out of receipts",
+      "student portal access links an existing login once and is tenant scoped",
       async () => {
+        const plain = async (email) => {
+          const m = members(pool);
+          await m.acceptInvitation({
+            ...(await m.invite(null, s, { email, role: "staff" })),
+            name: email.split("@")[0],
+            password,
+          });
+        };
         for (const [i, person] of [first, second].entries()) {
+          const email = i ? "beta@teaching.test" : "alpha@teaching.test";
+          await plain(email);
           const body = {
             operationId: randomUUID(),
             studentId: person.id,
-            action: "invite",
-            email: i ? "beta@teaching.test" : "alpha@teaching.test",
+            action: "link",
+            email,
             reason: "Identity verified",
           };
-          const invite = await ok(await access(body));
-          assert.ok(invite.invitationToken);
+          assert.deepEqual(await ok(await access(body)), { linked: true });
           const replay = await ok(await access(body));
-          assert.equal(replay.invitationToken, undefined);
           assert.equal(replay.replayed, true);
-          assert.doesNotMatch(
-            JSON.stringify(
-              (
-                await pool.query(
-                  "SELECT response FROM registration_commands WHERE school_id=$1 AND operation_id=$2",
-                  [s, body.operationId],
-                )
-              ).rows,
-            ),
-            new RegExp(invite.invitationToken),
+          // The removed manual "create" action is refused, and a student is linked only once.
+          assert.equal(
+            (await access({ ...body, operationId: randomUUID(), action: "create" })).status,
+            400,
           );
-          await ok(
-            await publicPost("/web/auth/activate", {
-              invitationToken: invite.invitationToken,
-              name: i ? "Baraka Student" : "Amina Student",
-              password,
-            }),
-          );
+          await plain("again-" + email);
           assert.equal(
             (
-              await publicPost("/web/auth/activate", {
-                invitationToken: invite.invitationToken,
-                name: "Again",
-                password,
+              await access({
+                ...body,
+                operationId: randomUUID(),
+                email: "again-" + email,
               })
             ).status,
             409,
@@ -1142,158 +1139,7 @@ test(
     const transcriptRead = (id, auth = ownerA, extra = {}) =>
       api(auth, s, "/web/academic-records/transcript/" + id, extra);
     let issuedTranscript, transcriptRequest, initialRecord;
-    await t.test(
-      "academic records are published-only, identity-scoped and read-only for students",
-      async () => {
-        initialRecord = await academicRecord(first.id);
-        assert.equal(initialRecord.canIssue, false);
-        assert.ok(
-          initialRecord.record.snapshot.courses.every((c) => c.score === null),
-        );
-        const own = await academicRecord(null, studentA, {
-          workspace: "student",
-          legacy: false,
-        });
-        assert.equal(own.record.snapshot.student.id, first.id);
-        assert.equal(own.students.length, 0);
-        assert.equal(own.canIssue, false);
-        assert.doesNotMatch(JSON.stringify(own), /Baraka|score_minor|marks/);
-        assert.equal(
-          (
-            await api(studentA, s, "/web/academic-records", {
-              workspace: "student",
-              legacy: false,
-              query: { studentId: second.id },
-            })
-          ).status,
-          403,
-        );
-        assert.equal(
-          (
-            await api(tutor.auth, s, "/web/academic-records", {
-              workspace: "tutor",
-              legacy: false,
-            })
-          ).status,
-          403,
-        );
-        assert.equal(
-          (await api(ownerB, s, "/web/academic-records")).status,
-          403,
-        );
-        assert.equal(
-          (
-            await api(ownerA, s, "/web/academic-records", {
-              query: { studentId: randomUUID() },
-            })
-          ).status,
-          404,
-        );
-        assert.equal(
-          (
-            await academicRecord(first.id, academicAdmin.auth, {
-              legacy: false,
-            })
-          ).canIssue,
-          false,
-        );
-        const request = {
-          operationId: randomUUID(),
-          action: "issue",
-          studentId: first.id,
-          fingerprint: initialRecord.record.fingerprint,
-          reason: "Registrar approved transcript",
-        };
-        assert.equal((await transcriptCommand(request)).status, 409);
-        assert.equal(
-          (
-            await transcriptCommand(request, studentA, {
-              workspace: "student",
-              legacy: false,
-            })
-          ).status,
-          403,
-        );
-      },
-    );
 
-    await t.test(
-      "semester review scopes published evidence and refuses progression without complete results",
-      async () => {
-        const d = await progression();
-        assert.equal(d.canDecide, true);
-        assert.equal(d.records.length, 2);
-        assert.ok(
-          d.records.every(
-            (r) => !r.ready && r.courses.every((c) => c.score === null),
-          ),
-        );
-        heldReview = d.records.find((r) => r.id === first.registrationId);
-        assert.equal(
-          (await progressionSave(decisionInput(heldReview, "progress"))).status,
-          409,
-        );
-        await ok(await progressionSave(decisionInput(heldReview)));
-        assert.equal(
-          (await progression(registrar.auth, { legacy: false })).canDecide,
-          true,
-        );
-        const readOnly = await progression(academicAdmin.auth, {
-          legacy: false,
-        });
-        assert.equal(readOnly.canDecide, false);
-        assert.equal(
-          (
-            await progressionSave(
-              decisionInput(heldReview),
-              academicAdmin.auth,
-              { legacy: false },
-            )
-          ).status,
-          403,
-        );
-        assert.equal(
-          (
-            await api(studentA, s, "/web/progression", {
-              workspace: "student",
-              legacy: false,
-            })
-          ).status,
-          403,
-        );
-        assert.equal(
-          (
-            await api(tutor.auth, s, "/web/progression", {
-              workspace: "tutor",
-              legacy: false,
-            })
-          ).status,
-          403,
-        );
-        assert.equal((await api(ownerB, s, "/web/progression")).status, 403);
-        assert.equal(
-          (
-            await api(ownerA, s, "/web/progression", {
-              query: { periodId: randomUUID() },
-            })
-          ).status,
-          404,
-        );
-        assert.equal(
-          (await progression(ownerA, { query: { search: "%" } })).records
-            .length,
-          0,
-        );
-        assert.equal(
-          (
-            await api(ownerA, s, "/web/progression", {
-              query: { after: "bad" },
-            })
-          ).status,
-          400,
-        );
-      },
-    );
     let markA, publication;
     await t.test(
       "draft marks stay private; publication needs a complete plan and reviewed current roster",
@@ -1435,92 +1281,6 @@ test(
         );
       },
     );
-    await t.test(
-      "Registrar decisions are versioned, duplicate-safe, evidence-bound and audit-atomic",
-      async () => {
-        const d = await progression();
-        const firstReview = d.records.find(
-            (r) => r.id === first.registrationId,
-          ),
-          secondReview = d.records.find((r) => r.id === second.registrationId);
-        assert.equal(firstReview.decision.current, false);
-        assert.equal(secondReview.ready, true);
-        const body = decisionInput(secondReview, "progress");
-        const saved = await ok(
-          await progressionSave(body, registrar.auth, { legacy: false }),
-        );
-        assert.equal(saved.version, 1);
-        assert.equal(
-          (
-            await ok(
-              await progressionSave(body, registrar.auth, { legacy: false }),
-            )
-          ).replayed,
-          true,
-        );
-        assert.equal(
-          (
-            await progressionSave(
-              { ...body, reason: "Changed request" },
-              registrar.auth,
-              { legacy: false },
-            )
-          ).status,
-          409,
-        );
-        assert.equal(
-          (
-            await progressionSave(decisionInput(secondReview), registrar.auth, {
-              legacy: false,
-            })
-          ).status,
-          409,
-        );
-        const latest = (await progression()).records.find(
-          (r) => r.id === second.registrationId,
-        );
-        const responses = await Promise.all([
-          progressionSave(decisionInput(latest)),
-          progressionSave(decisionInput(latest)),
-        ]);
-        assert.deepEqual(responses.map((r) => r.status).sort(), [200, 409]);
-        await pool.query(
-          "CREATE FUNCTION reject_progression_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.event='progression.decided' THEN RAISE EXCEPTION 'fixture audit rejection'; END IF; RETURN NEW; END $$; CREATE TRIGGER reject_progression_audit BEFORE INSERT ON audit_events FOR EACH ROW EXECUTE FUNCTION reject_progression_audit()",
-        );
-        const failed = decisionInput(firstReview);
-        try {
-          assert.equal((await progressionSave(failed)).status, 500);
-        } finally {
-          await pool.query(
-            "DROP TRIGGER reject_progression_audit ON audit_events; DROP FUNCTION reject_progression_audit()",
-          );
-        }
-        assert.equal(
-          (
-            await pool.query(
-              "SELECT 1 FROM progression_commands WHERE school_id=$1 AND operation_id=$2",
-              [s, failed.operationId],
-            )
-          ).rowCount,
-          0,
-        );
-        assert.equal(
-          (
-            await pool.query(
-              "SELECT version FROM progression_decisions WHERE school_id=$1 AND registration_id=$2 AND period_id=$3",
-              [s, first.registrationId, ids.period],
-            )
-          ).rows[0].version,
-          1,
-        );
-        for (const sql of [
-          "UPDATE progression_history SET reason='modified' WHERE school_id=$1",
-          "DELETE FROM progression_history WHERE school_id=$1",
-        ]) {
-          await assert.rejects(pool.query(sql, [s]), (e) => e.code === "23514");
-        }
-      },
-    );
     const completion = async (registrationId, auth = ownerA, extra = {}) =>
       ok(
         await api(auth, s, "/web/completion", {
@@ -1532,558 +1292,6 @@ test(
       api(auth, s, "/web/completion/commands", { body, ...extra });
     let completionPolicy;
     await t.test(
-      "curriculum policy assignment and Registrar completion evidence are scoped, versioned and audited",
-      async () => {
-        await ok(await api(ownerA, s, "/web/completion/catalog"));
-        const unassigned = await completion(second.registrationId);
-        assert.equal(unassigned.ready, false);
-        assert.equal((await api(ownerB, s, "/web/completion")).status, 403);
-        assert.equal(
-          (
-            await api(tutor.auth, s, "/web/completion", {
-              workspace: "tutor",
-              legacy: false,
-            })
-          ).status,
-          403,
-        );
-        assert.equal(
-          (
-            await api(studentA, s, "/web/completion", {
-              workspace: "student",
-              legacy: false,
-            })
-          ).status,
-          403,
-        );
-        const policy = {
-          name: "Completion fixture policy",
-          gpa: true,
-          bands: [
-            {
-              label: "Fail",
-              minimumHundredths: 0,
-              pass: false,
-              pointsHundredths: 0,
-            },
-            {
-              label: "Pass",
-              minimumHundredths: 5000,
-              pass: true,
-              pointsHundredths: 200,
-            },
-          ],
-          completion: {
-            minimumCreditsHundredths: 600,
-            recognizedLearning: "count_credits",
-            requireAllRequiredUnits: true,
-            approval: "registrar",
-          },
-        };
-        const draft = await ok(
-          await api(ownerA, s, "/web/grading-policies/commands", {
-            body: {
-              operationId: randomUUID(),
-              action: "save",
-              policyId: null,
-              version: 0,
-              policy,
-              reason: "Define completion policy",
-            },
-          }),
-        );
-        const assignment = {
-          operationId: randomUUID(),
-          action: "assign",
-          curriculumId: ids.curriculum,
-          policyId: draft.id,
-          version: 0,
-          reason: "Use this scale for the curriculum",
-        };
-        assert.equal((await completionCommand(assignment)).status, 404);
-        await ok(
-          await api(ownerA, s, "/web/grading-policies/commands", {
-            body: {
-              operationId: randomUUID(),
-              action: "publish",
-              policyId: draft.id,
-              version: 1,
-              policy: null,
-              reason: "Publish completion scale",
-            },
-          }),
-        );
-        completionPolicy = draft.id;
-        assert.equal(
-          (
-            await completionCommand(assignment, registrar.auth, {
-              legacy: false,
-            })
-          ).status,
-          403,
-        );
-        await ok(
-          await completionCommand(assignment, academicAdmin.auth, {
-            legacy: false,
-          }),
-        );
-        assert.equal(
-          (
-            await ok(
-              await completionCommand(assignment, academicAdmin.auth, {
-                legacy: false,
-              }),
-            )
-          ).replayed,
-          true,
-        );
-        assert.equal(
-          (
-            await completionCommand(
-              { ...assignment, reason: "Altered operation" },
-              academicAdmin.auth,
-              { legacy: false },
-            )
-          ).status,
-          409,
-        );
-        let r = await completion(second.registrationId);
-        assert.equal(r.ready, false);
-        assert.equal(r.earnedCreditsHundredths, "300");
-        assert.ok(r.blockers.some((x) => x.includes("Advanced unit")));
-        const body = (r, decision = "approve") => ({
-          operationId: randomUUID(),
-          action: "decide",
-          registrationId: r.id,
-          version: r.decision?.version ?? 0,
-          fingerprint: r.fingerprint,
-          decision,
-          reason: "Registrar reviewed the current academic evidence",
-        });
-        assert.equal((await completionCommand(body(r))).status, 409);
-        const priorId = randomUUID();
-        await ok(
-          await call("students", "credit.record", priorId, {
-            registrationId: second.registrationId,
-            unitId: ids.advanced,
-            completedOn: today,
-            evidence: "Verified external qualification",
-            reason: "Recognize prior learning",
-          }),
-        );
-        assert.equal((await completionCommand(body(r, "hold"))).status, 409);
-        r = await completion(second.registrationId);
-        assert.equal(r.ready, true);
-        assert.equal(r.earnedCreditsHundredths, "600");
-        assert.equal(r.gpaHundredths, 200);
-        assert.equal(
-          (
-            await completionCommand(body(r), academicAdmin.auth, {
-              legacy: false,
-            })
-          ).status,
-          403,
-        );
-        await pool.query(
-          "CREATE FUNCTION reject_completion_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.event='completion.decide' THEN RAISE EXCEPTION 'fixture audit rejection'; END IF; RETURN NEW; END $$; CREATE TRIGGER reject_completion_audit BEFORE INSERT ON audit_events FOR EACH ROW EXECUTE FUNCTION reject_completion_audit()",
-        );
-        const approved = body(r);
-        try {
-          assert.equal(
-            (
-              await completionCommand(approved, registrar.auth, {
-                legacy: false,
-              })
-            ).status,
-            500,
-          );
-        } finally {
-          await pool.query(
-            "DROP TRIGGER reject_completion_audit ON audit_events; DROP FUNCTION reject_completion_audit()",
-          );
-        }
-        assert.equal(
-          (
-            await pool.query(
-              "SELECT 1 FROM completion_commands WHERE school_id=$1 AND operation_id=$2",
-              [s, approved.operationId],
-            )
-          ).rowCount,
-          0,
-        );
-        assert.equal((await completion(second.registrationId)).decision, null);
-        await ok(
-          await completionCommand(approved, registrar.auth, { legacy: false }),
-        );
-        assert.equal(
-          (
-            await ok(
-              await completionCommand(approved, registrar.auth, {
-                legacy: false,
-              }),
-            )
-          ).replayed,
-          true,
-        );
-        assert.equal(
-          (await completion(second.registrationId)).decision.sourceCurrent,
-          true,
-        );
-        assert.equal(
-          (
-            await pool.query(
-              "SELECT status FROM student_program_registrations WHERE school_id=$1 AND id=$2",
-              [s, second.registrationId],
-            )
-          ).rows[0].status,
-          "active",
-        );
-        const concurrent = await completion(second.registrationId);
-        const responses = await Promise.all([
-          completionCommand(body(concurrent, "hold")),
-          completionCommand(body(concurrent, "hold")),
-        ]);
-        assert.deepEqual(responses.map((x) => x.status).sort(), [200, 409]);
-        const next = await completion(second.registrationId);
-        await ok(await completionCommand(body(next)));
-        for (const table of [
-          "completion_history",
-          "curriculum_grading_history",
-        ])
-          await assert.rejects(
-            pool.query(
-              `UPDATE ${table} SET reason='changed' WHERE school_id=$1`,
-              [s],
-            ),
-            (e) => e.code === "23514",
-          );
-        await ok(
-          await call("students", "credit.void", priorId, {
-            version: 1,
-            reason: "Evidence temporarily withdrawn for verification",
-          }),
-        );
-        assert.equal(
-          (await completion(second.registrationId)).decision.sourceCurrent,
-          false,
-        );
-        await ok(
-          await call("students", "credit.record", randomUUID(), {
-            registrationId: second.registrationId,
-            unitId: ids.advanced,
-            completedOn: today,
-            evidence: "Verified external qualification again",
-            reason: "Verification complete",
-          }),
-        );
-        await ok(
-          await completionCommand(
-            body(await completion(second.registrationId)),
-          ),
-        );
-      },
-    );
-    await t.test(
-      "transcript issuance freezes published evidence, serializes numbering and rolls back on audit failure",
-      async () => {
-        const complete = await academicRecord(second.id);
-        assert.equal(complete.canIssue, true);
-        assert.equal(complete.record.snapshot.courses[0].score, "6000");
-        assert.equal(
-          (
-            await transcriptCommand({
-              operationId: randomUUID(),
-              action: "issue",
-              studentId: first.id,
-              fingerprint: initialRecord.record.fingerprint,
-              reason: "Stale evidence",
-            })
-          ).status,
-          409,
-        );
-        const body = {
-          operationId: randomUUID(),
-          action: "issue",
-          studentId: second.id,
-          fingerprint: complete.record.fingerprint,
-          reason: "Private Registrar verification note",
-        };
-        assert.equal(
-          (await transcriptCommand(body, academicAdmin.auth, { legacy: false }))
-            .status,
-          403,
-        );
-        await pool.query(
-          "CREATE FUNCTION reject_transcript_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.event='transcript.issue' THEN RAISE EXCEPTION 'fixture transcript audit'; END IF; RETURN NEW; END $$; CREATE TRIGGER reject_transcript_audit BEFORE INSERT ON audit_events FOR EACH ROW EXECUTE FUNCTION reject_transcript_audit()",
-        );
-        try {
-          assert.equal((await transcriptCommand(body)).status, 500);
-        } finally {
-          await pool.query(
-            "DROP TRIGGER reject_transcript_audit ON audit_events; DROP FUNCTION reject_transcript_audit()",
-          );
-        }
-        assert.equal(
-          (
-            await pool.query(
-              "SELECT count(*)::text AS value FROM academic_transcripts WHERE school_id=$1",
-              [s],
-            )
-          ).rows[0].value,
-          "0",
-        );
-        assert.equal(
-          (
-            await pool.query(
-              "SELECT next_number::text FROM transcript_heads WHERE school_id=$1",
-              [s],
-            )
-          ).rows[0].next_number,
-          "1",
-        );
-        const requests = [
-          { ...body, operationId: randomUUID() },
-          { ...body, operationId: randomUUID() },
-        ];
-        const responses = await Promise.all(
-          requests.map((r) =>
-            transcriptCommand(r, registrar.auth, { legacy: false }),
-          ),
-        );
-        assert.deepEqual(responses.map((r) => r.status).sort(), [200, 409]);
-        const winner = responses[0].status === 200 ? 0 : 1;
-        issuedTranscript = await ok(responses[winner]);
-        transcriptRequest = requests[winner];
-        assert.match(issuedTranscript.number, /^TRN-\d{4}-000001$/);
-        assert.equal(
-          (
-            await ok(
-              await transcriptCommand(transcriptRequest, registrar.auth, {
-                legacy: false,
-              }),
-            )
-          ).replayed,
-          true,
-        );
-        assert.equal(
-          (
-            await transcriptCommand(
-              { ...transcriptRequest, reason: "Changed reason" },
-              registrar.auth,
-              { legacy: false },
-            )
-          ).status,
-          409,
-        );
-        const own = await ok(
-          await transcriptRead(issuedTranscript.id, studentB, {
-            workspace: "student",
-            legacy: false,
-          }),
-        );
-        assert.equal(own.canPrint, true);
-        assert.equal(own.snapshot.student.id, second.id);
-        assert.equal(own.reason, undefined);
-        assert.doesNotMatch(
-          JSON.stringify(own),
-          /Private Registrar|Amina|issued_by/,
-        );
-        assert.equal(
-          (
-            await transcriptRead(issuedTranscript.id, studentA, {
-              workspace: "student",
-              legacy: false,
-            })
-          ).status,
-          403,
-        );
-        assert.equal(
-          (
-            await api(
-              ownerB,
-              b.schoolId,
-              "/web/academic-records/transcript/" + issuedTranscript.id,
-            )
-          ).status,
-          404,
-        );
-        await assert.rejects(
-          pool.query(
-            "UPDATE academic_transcripts SET reason='changed' WHERE school_id=$1",
-            [s],
-          ),
-          (e) => e.code === "23514",
-        );
-      },
-    );
-    await t.test(
-      "semester closure rechecks Registrar evidence, academic graph, permissions and audit rollback",
-      async () => {
-        const read = async (auth = ownerA, extra = {}) =>
-          api(auth, s, "/web/progression/closure", {
-            ...extra,
-            query: { periodId: ids.period },
-          });
-        let review = await ok(await read());
-        assert.equal(review.ready, false);
-        const currentPeriod = (
-          await pool.query(
-            "SELECT version,payload FROM academic_entities WHERE school_id=$1 AND id=$2",
-            [s, ids.period],
-          )
-        ).rows[0];
-        assert.equal(
-          (
-            await call("academics", "update", ids.period, {
-              kind: "period",
-              version: currentPeriod.version,
-              payload: { ...currentPeriod.payload, status: "closed" },
-            })
-          ).status,
-          409,
-        );
-
-        assert.ok(review.openChildren > 0);
-        assert.equal(
-          (await read(registrar.auth, { legacy: false })).status,
-          403,
-        );
-        const body = {
-          operationId: randomUUID(),
-          periodId: ids.period,
-          fingerprint: review.fingerprint,
-          reason: "Semester closure review",
-        };
-        assert.equal(
-          (await api(ownerA, s, "/web/progression/close", { body })).status,
-          409,
-        );
-        const emptyId = randomUUID();
-        const yearRecord = (
-          await pool.query(
-            "SELECT payload FROM academic_entities WHERE school_id=$1 AND id=$2",
-            [s, ids.year],
-          )
-        ).rows[0];
-        const original = (
-          await pool.query(
-            "SELECT payload FROM academic_entities WHERE school_id=$1 AND id=$2",
-            [s, ids.period],
-          )
-        ).rows[0].payload;
-        await pool.query(
-          "INSERT INTO academic_entities(school_id,id,kind,business_key,payload) VALUES($1,$2,'period',$3,$4)",
-          [
-            s,
-            emptyId,
-            ids.year + "/99",
-            {
-              ...original,
-              ordinal: 99,
-              name: "Closure fixture semester",
-              startDate: original.endDate,
-              endDate: original.endDate,
-              status: "open",
-            },
-          ],
-        );
-        // Use a separate year/period graph to avoid overlapping existing semesters.
-        const newYear = randomUUID();
-        await pool.query(
-          "INSERT INTO academic_entities(school_id,id,kind,business_key,payload) VALUES($1,$2,'year',$3,$4)",
-          [
-            s,
-            newYear,
-            "closure-year",
-            {
-              ...yearRecord.payload,
-              name: "Closure fixture year",
-              code: "CLOSE",
-              startDate: "2090-01-01",
-              endDate: "2090-12-31",
-              status: "open",
-            },
-          ],
-        );
-        await pool.query(
-          "UPDATE academic_entities SET payload=$3,business_key=$4 WHERE school_id=$1 AND id=$2",
-          [
-            s,
-            emptyId,
-            {
-              ...original,
-              yearId: newYear,
-              ordinal: 1,
-              name: "Closure fixture semester",
-              startDate: "2090-01-01",
-              endDate: "2090-06-30",
-              status: "open",
-            },
-            newYear + "/1",
-          ],
-        );
-        const r = await ok(
-          await api(ownerA, s, "/web/progression/closure", {
-            query: { periodId: emptyId },
-          }),
-        );
-        assert.equal(r.ready, true);
-        const close = {
-          operationId: randomUUID(),
-          periodId: emptyId,
-          fingerprint: r.fingerprint,
-          reason: "Verified empty semester closure",
-        };
-        await pool.query(
-          "CREATE FUNCTION reject_close_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.event='semester.closed' THEN RAISE EXCEPTION 'fixture close audit'; END IF; RETURN NEW; END $$; CREATE TRIGGER reject_close_audit BEFORE INSERT ON audit_events FOR EACH ROW EXECUTE FUNCTION reject_close_audit()",
-        );
-        try {
-          assert.equal(
-            (await api(ownerA, s, "/web/progression/close", { body: close }))
-              .status,
-            500,
-          );
-        } finally {
-          await pool.query(
-            "DROP TRIGGER reject_close_audit ON audit_events; DROP FUNCTION reject_close_audit()",
-          );
-        }
-        assert.equal(
-          (
-            await pool.query(
-              "SELECT payload->>'status' AS status FROM academic_entities WHERE school_id=$1 AND id=$2",
-              [s, emptyId],
-            )
-          ).rows[0].status,
-          "open",
-        );
-        await ok(
-          await api(ownerA, s, "/web/progression/close", { body: close }),
-        );
-        assert.equal(
-          (
-            await ok(
-              await api(ownerA, s, "/web/progression/close", { body: close }),
-            )
-          ).replayed,
-          true,
-        );
-        assert.equal(
-          (
-            await pool.query(
-              "SELECT payload->>'status' AS status FROM academic_entities WHERE school_id=$1 AND id=$2",
-              [s, emptyId],
-            )
-          ).rows[0].status,
-          "closed",
-        );
-        await pool.query(
-          "DELETE FROM academic_entities WHERE school_id=$1 AND id=ANY($2::uuid[])",
-          [s, [emptyId, newYear]],
-        );
-      },
-    );
-    await t.test(
       "publication withdrawal hides results before corrections; removed tutors and revoked student links cannot continue",
       async () => {
         await ok(
@@ -2093,86 +1301,6 @@ test(
             reason: "Moderation correction",
           }),
         );
-        const withdrawnReview = (await progression()).records.find(
-          (r) => r.id === second.registrationId,
-        );
-        assert.equal(withdrawnReview.ready, false);
-        const completionAfterWithdrawal = await completion(
-          second.registrationId,
-        );
-        assert.equal(completionAfterWithdrawal.ready, false);
-        assert.equal(completionAfterWithdrawal.gpaHundredths, null);
-        assert.equal(completionAfterWithdrawal.decision.sourceCurrent, false);
-        const staleDocument = await ok(
-          await transcriptRead(issuedTranscript.id),
-        );
-        assert.equal(staleDocument.canPrint, false);
-        assert.equal(staleDocument.sourceCurrent, false);
-        assert.equal(staleDocument.snapshot.courses[0].score, "6000");
-        const withdrawnStudent = await ok(
-          await transcriptRead(issuedTranscript.id, studentB, {
-            workspace: "student",
-            legacy: false,
-          }),
-        );
-        assert.equal(withdrawnStudent.snapshot, null);
-        const revoke = {
-          operationId: randomUUID(),
-          action: "revoke",
-          transcriptId: issuedTranscript.id,
-          reason: "Published evidence withdrawn for moderation",
-        };
-        assert.equal(
-          (
-            await transcriptCommand(revoke, studentB, {
-              workspace: "student",
-              legacy: false,
-            })
-          ).status,
-          403,
-        );
-        await pool.query(
-          "CREATE FUNCTION reject_revoke_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.event='transcript.revoke' THEN RAISE EXCEPTION 'fixture revocation audit'; END IF; RETURN NEW; END $$; CREATE TRIGGER reject_revoke_audit BEFORE INSERT ON audit_events FOR EACH ROW EXECUTE FUNCTION reject_revoke_audit()",
-        );
-        try {
-          assert.equal(
-            (await transcriptCommand(revoke, registrar.auth, { legacy: false }))
-              .status,
-            500,
-          );
-        } finally {
-          await pool.query(
-            "DROP TRIGGER reject_revoke_audit ON audit_events; DROP FUNCTION reject_revoke_audit()",
-          );
-        }
-        assert.equal(
-          (await ok(await transcriptRead(issuedTranscript.id))).status,
-          "issued",
-        );
-        await ok(
-          await transcriptCommand(revoke, registrar.auth, { legacy: false }),
-        );
-        assert.equal(
-          (
-            await ok(
-              await transcriptCommand(revoke, registrar.auth, {
-                legacy: false,
-              }),
-            )
-          ).replayed,
-          true,
-        );
-        const revoked = await ok(
-          await transcriptRead(issuedTranscript.id, studentB, {
-            workspace: "student",
-            legacy: false,
-          }),
-        );
-        assert.equal(revoked.status, "revoked");
-        assert.equal(revoked.snapshot, null);
-        assert.equal(revoked.canPrint, false);
-
-        assert.equal(withdrawnReview.decision.current, false);
         assert.equal(
           (await detail(studentA, { legacy: false, workspace: "student" }))
             .publications.length,
@@ -2525,6 +1653,18 @@ test(
           path: resolve("dist/ui-review/web-22-completion-mobile.png"),
           fullPage: true,
         });
+        {
+          // The login exists already (admission creates it); the panel links it to this student.
+          const m = members(pool);
+          await m.acceptInvitation({
+            ...(await m.invite(null, s, {
+              email: "browser-student@teaching.test",
+              role: "staff",
+            })),
+            name: "Browser Student",
+            password,
+          });
+        }
         await admin
           .getByRole("button", { name: "Student registration", exact: true })
           .click();
@@ -2547,21 +1687,9 @@ test(
         await admin
           .getByRole("button", { name: "Confirm student access", exact: true })
           .click();
-        await expect(admin.locator(".handoff-secret")).toBeVisible();
-        const token = await admin.locator(".handoff-secret").innerText();
-        await ok(
-          await publicPost("/web/auth/activate", {
-            invitationToken: token,
-            name: "Browser Student",
-            password,
-          }),
-        );
-        await admin
-          .getByRole("button", {
-            name: "Dismiss activation token",
-            exact: true,
-          })
-          .click();
+        await expect(
+          admin.getByText("Student portal access linked", { exact: false }).first(),
+        ).toBeVisible();
         await admin
           .getByRole("button", { name: "Teaching", exact: true })
           .click();
@@ -2582,7 +1710,7 @@ test(
         const teacher = await pageFor("tutor@teaching.test", "tutor"),
           learner = await pageFor("alpha@teaching.test", "student");
         await learner
-          .getByRole("button", { name: "My studies & fees", exact: true })
+          .getByRole("button", { name: "Fees", exact: true })
           .click();
         const portalView = learner.getByRole("region", {
           name: "Student portal",

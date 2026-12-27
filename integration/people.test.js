@@ -10,6 +10,7 @@ import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { mkdir, copyFile } from "node:fs/promises";
+import { members } from "./member-fixture.js";
 
 test(
   "employee lifecycle and access administration against PostgreSQL",
@@ -59,6 +60,27 @@ test(
       reason: "Initial staff registration",
       effectiveOn: "2025-01-01",
     };
+    // Logins are created ready to use, then linked to the employee record.
+    async function login(email, assignment, name) {
+      const m = members(pool);
+      return m.acceptInvitation({
+        ...(await m.inviteWorkspace(null, school.schoolId, { email, assignment })),
+        name,
+        password,
+      });
+    }
+    async function grant(employeeId, email, assignment, name) {
+      const account = await login(email, assignment, name);
+      const current = (
+        await service.peopleEmployee(token, school.schoolId, {}, employeeId)
+      ).employee;
+      await call("account.link", employeeId, {
+        version: current.version,
+        reason: "Link login",
+        userId: account.userId,
+      });
+      return account;
+    }
     let employee;
     await t.test(
       "create is idempotent, employee numbers unique, and stale edits preserve history",
@@ -91,41 +113,35 @@ test(
       },
     );
     await t.test(
-      "active employment is required before invitation and activation links account atomically",
+      "active employment is required before a login is linked, and invitation commands are gone",
       async () => {
+        const reception = { workspace: "admin", role: "reception", scopeIds: [] };
+        const account = await login(data.email, reception, "Amina");
         await assert.rejects(
-          call("account.invite", id, {
+          call("account.link", id, {
             version: employee.version,
-            reason: "Invite draft",
-            email: data.email,
-            assignment: { workspace: "admin", role: "reception", scopeIds: [] },
+            reason: "Link draft",
+            userId: account.userId,
           }),
-          /EMPLOYEE_NOT_INVITABLE/,
+          /EMPLOYEE_INACTIVE/,
         );
+        for (const action of ["account.invite", "invitation.revoke"])
+          await assert.rejects(
+            call(action, id, { version: employee.version, reason: "Old" }),
+            /INVALID_COMMAND/,
+          );
         employee = await call("employee.status", id, {
           version: employee.version,
           status: "active",
           effectiveOn: "2025-01-01",
           reason: "Employment approved",
         });
-        const request = {
+        await call("account.link", id, {
           version: employee.version,
           reason: "Reception workspace",
-          email: data.email,
-          assignment: { workspace: "admin", role: "reception", scopeIds: [] },
-        };
-        const op = randomUUID(),
-          invite = await call("account.invite", id, request, op);
-        assert.equal(
-          (await call("account.invite", id, request, op)).invitationToken,
-          undefined,
-          "receipt stores no plaintext handoff token",
-        );
-        const accepted = await service.acceptInvitation({
-          invitationToken: invite.invitationToken,
-          name: "Amina",
-          password,
+          userId: account.userId,
         });
+        const accepted = account;
         const profile = await service.peopleEmployee(
           token,
           school.schoolId,
@@ -143,7 +159,6 @@ test(
             )
           ).rows,
         );
-        assert.equal(audit.includes(invite.invitationToken), false);
         assert.equal(audit.includes(data.phone), false);
       },
     );
@@ -165,28 +180,14 @@ test(
         employee = (
           await service.peopleEmployee(token, school.schoolId, {}, id)
         ).employee;
-        await call("assignment.set", id, {
-          version: employee.version,
-          reason: "Tutor appointment",
-          assignment: { workspace: "tutor", role: "tutor", scopeIds: [] },
-        });
-        employee = (
-          await service.peopleEmployee(token, school.schoolId, {}, id)
-        ).employee;
-        const tutorId = randomUUID(),
-          tutor = await service.workspaceDevice(
-            staffToken,
-            school.schoolId,
-            "tutor",
-            { deviceId: tutorId, name: "Tutor workstation" },
-          );
+        // Each person has one dashboard, so an Admin login cannot also hold the tutor workspace.
         await assert.rejects(
-          service.peopleDirectory(staffToken, school.schoolId, {
-            workspace: "admin",
-            deviceId: tutorId,
-            deviceToken: tutor.deviceToken,
+          call("assignment.set", id, {
+            version: employee.version,
+            reason: "Tutor appointment",
+            assignment: { workspace: "tutor", role: "tutor", scopeIds: [] },
           }),
-          /FORBIDDEN/,
+          /LOGIN_IS_STAFF/,
         );
         const adminId = randomUUID();
         device = {
@@ -392,46 +393,8 @@ test(
       },
     );
     await t.test(
-      "pending invitations cannot reactivate suspended employment, while separate Student access survives",
+      "a staff login cannot also hold student access",
       async () => {
-        const pendingId = randomUUID();
-        await call("employee.create", pendingId, {
-          ...data,
-          employeeNumber: "PENDING",
-          email: "pending@people.test",
-        });
-        let pending = (
-          await service.peopleEmployee(token, school.schoolId, {}, pendingId)
-        ).employee;
-        pending = await call("employee.status", pendingId, {
-          version: pending.version,
-          status: "active",
-          effectiveOn: "2025-01-01",
-          reason: "Active employment",
-        });
-        const issued = await call("account.invite", pendingId, {
-          version: pending.version,
-          reason: "Employee invitation",
-          email: "pending@people.test",
-          assignment: { workspace: "admin", role: "reception", scopeIds: [] },
-        });
-        pending = (
-          await service.peopleEmployee(token, school.schoolId, {}, pendingId)
-        ).employee;
-        await call("employee.status", pendingId, {
-          version: pending.version,
-          status: "suspended",
-          effectiveOn: "2025-02-01",
-          reason: "Suspended before activation",
-        });
-        await assert.rejects(
-          service.acceptInvitation({
-            invitationToken: issued.invitationToken,
-            name: "Pending Employee",
-            password,
-          }),
-          /INVITATION_UNAVAILABLE|EMPLOYEE_NOT_INVITABLE/,
-        );
         const dualId = randomUUID();
         await call("employee.create", dualId, {
           ...data,
@@ -447,17 +410,12 @@ test(
           effectiveOn: "2025-01-01",
           reason: "Active employment",
         });
-        const invitation = await call("account.invite", dualId, {
-          version: dual.version,
-          reason: "Employee invitation",
-          email: "dual@people.test",
-          assignment: { workspace: "admin", role: "reception", scopeIds: [] },
-        });
-        const member = await service.acceptInvitation({
-          invitationToken: invitation.invitationToken,
-          name: "Dual Identity",
-          password,
-        });
+        const member = await grant(
+          dualId,
+          "dual@people.test",
+          { workspace: "admin", role: "reception", scopeIds: [] },
+          "Dual Identity",
+        );
         const studentId = randomUUID();
         await pool.query(
           "INSERT INTO sync_records(school_id,entity_type,entity_id,version,payload) VALUES($1,'student',$2,1,$3)",
@@ -473,30 +431,14 @@ test(
             },
           ],
         );
-        await service.assignWorkspace(token, school.schoolId, member.userId, {
-          workspace: "student",
-          role: "student",
-          scopeIds: [studentId],
-        });
-        dual = (
-          await service.peopleEmployee(token, school.schoolId, {}, dualId)
-        ).employee;
-        await call("employee.status", dualId, {
-          version: dual.version,
-          status: "suspended",
-          effectiveOn: "2025-03-01",
-          reason: "Employee duties suspended",
-        });
-        const profile = await service.peopleEmployee(
-          token,
-          school.schoolId,
-          {},
-          dualId,
-        );
-        assert.equal(profile.membership.active, true);
-        assert.deepEqual(
-          profile.assignments.map((a) => a.workspace),
-          ["student"],
+        // A staff login cannot also be a student login: one dashboard per person.
+        await assert.rejects(
+          service.assignWorkspace(token, school.schoolId, member.userId, {
+            workspace: "student",
+            role: "student",
+            scopeIds: [studentId],
+          }),
+          /LOGIN_IS_STAFF/,
         );
       },
     );

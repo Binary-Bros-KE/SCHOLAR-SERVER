@@ -84,6 +84,16 @@ test(
         },
         ...(body ? { body: JSON.stringify(body) } : {}),
       });
+    // Retired invoice-token compatibility is exercised internally, never through the removed client route.
+    async function historicalRedeem(auth, input) {
+      try {
+        return Response.json(
+          await service.redeemLicence(auth.cookie.split("=")[1], input),
+        );
+      } catch (e) {
+        return Response.json({ error: e.code }, { status: e.status ?? 500 });
+      }
+    }
     const command = (
       action,
       subjectId,
@@ -269,7 +279,7 @@ test(
       },
     );
     await t.test(
-      "keys are private, single-use, institution-bound and revoked by reissue or payment reversal",
+      "historical invoice tokens remain private, single-use and institution-bound for restore compatibility",
       async () => {
         const keyId = randomUUID(),
           operationId = randomUUID(),
@@ -292,7 +302,7 @@ test(
           /token_hash|licenceKey/,
         );
         const redeem = (auth, key, schoolId = a.schoolId, op = randomUUID()) =>
-          api(auth, "/web/subscription/redeem", {
+          historicalRedeem(auth, {
             schoolId,
             licenceKey: key,
             operationId: op,
@@ -573,7 +583,7 @@ test(
           }),
         );
         const redeem = () =>
-          api(owner, "/web/subscription/redeem", {
+          historicalRedeem(owner, {
             schoolId: a.schoolId,
             licenceKey: key.licenceKey,
             operationId: randomUUID(),

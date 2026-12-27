@@ -14,6 +14,7 @@ import { createRequire } from 'node:module';
 import { mkdir, readFile, copyFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { createOfflineSigner } from '../src/offline-signer.js';
+import { members } from './member-fixture.js';
 
 function memoryVault() {
   let saved;
@@ -234,8 +235,8 @@ test('Phase 4 two-device synchronization over HTTP, SQLite and PostgreSQL', { ti
 
   await t.test('sync enforces school scope, device credentials and read-only membership', async () => {
     const ownerToken = a.vault.read().accessToken;
-    const invitation = await service.invite(ownerToken, school.schoolId, { email: 'viewer@sync.example.test', role: 'viewer' });
-    await service.acceptInvitation({ invitationToken: invitation.invitationToken, name: 'Viewer', password });
+    const invitation = await members(pool).invite(ownerToken, school.schoolId, { email: 'viewer@sync.example.test', role: 'viewer' });
+    await members(pool).acceptInvitation({ invitationToken: invitation.invitationToken, name: 'Viewer', password });
     const viewer = device('viewer'); await viewer.connect('viewer@sync.example.test');
     assert.equal((await viewer.account.sync()).state, 'synced');
     viewer.store.saveNote('Viewer must not upload');

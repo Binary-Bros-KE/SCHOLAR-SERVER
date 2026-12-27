@@ -26,11 +26,10 @@ const moneySql = `WITH payment_totals AS (
   COALESCE(sum(amount_minor-recorded_minor+reversed_minor) FILTER(WHERE NOT voided),0)::text AS outstanding_minor
   FROM invoice_balances GROUP BY currency ORDER BY currency`;
 const subjects = `SELECT id FROM schools WHERE id=$1
-  UNION SELECT id FROM platform_onboardings WHERE school_id=$1
   UNION SELECT id FROM platform_invoices WHERE school_id=$1
   UNION SELECT p.id FROM platform_payments p JOIN platform_invoices i ON i.id=p.invoice_id WHERE i.school_id=$1
   UNION SELECT l.id FROM platform_licences l JOIN platform_invoices i ON i.id=l.invoice_id WHERE i.school_id=$1`;
-const sections = ["onboardings", "invoices", "payments", "licences", "audit"];
+const sections = ["invoices", "payments", "licences", "audit"];
 function cursor(value, audit = false) {
   if (value === null) return;
   if (!audit) return v.uuid(value);
@@ -65,11 +64,6 @@ export function createMonitoringService(pool, { operator }) {
               `SELECT subscription_status AS status,count(*)::text AS count FROM (${tenantSelect}) t GROUP BY subscription_status ORDER BY subscription_status`,
             )
           ).rows;
-          const onboarding = (
-            await c.query(
-              `SELECT CASE WHEN status='pending' AND expires_at<=now() THEN 'expired' ELSE status END AS status,count(*)::text AS count FROM platform_onboardings GROUP BY 1 ORDER BY 1`,
-            )
-          ).rows;
           const attention = (
             await c.query(`SELECT
         (SELECT count(*)::text FROM schools s JOIN platform_subscriptions p ON p.school_id=s.id WHERE s.status='active' AND p.status<>'cancelled' AND p.starts_at<=now() AND p.ends_at>now() AND p.ends_at<=now()+interval '7 days') AS expiring_seven_days,
@@ -84,7 +78,6 @@ export function createMonitoringService(pool, { operator }) {
             asOf: await asOf(c),
             lifecycle,
             subscriptions,
-            onboarding,
             attention,
             money: (await c.query(moneySql, [null])).rows,
             recent,
@@ -165,7 +158,6 @@ export function createMonitoringService(pool, { operator }) {
           ).rows;
           const sql = {
             audit: `SELECT sequence::text,actor_id,event,subject_id,reason,created_at FROM platform_audit WHERE subject_id IN (${subjects}) AND ($2::bigint IS NULL OR sequence<$2) ORDER BY platform_audit.sequence DESC LIMIT 101`,
-            onboardings: `SELECT id,school_id,school_name,owner_email,version,CASE WHEN status='pending' AND expires_at<=now() THEN 'expired' ELSE status END AS status,expires_at,created_at FROM platform_onboardings WHERE school_id=$1 AND ($2::uuid IS NULL OR id>$2) ORDER BY id LIMIT 101`,
             invoices:
               invoiceSelect +
               " WHERE i.school_id=$1 AND ($2::uuid IS NULL OR i.id>$2) ORDER BY i.id LIMIT 101",

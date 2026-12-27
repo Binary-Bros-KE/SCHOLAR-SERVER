@@ -12,6 +12,7 @@ import { createPool, migrate, loadMigrations } from '../src/database.js';
 import { createService } from '../src/service.js';
 import { createApp } from '../src/app.js';
 import { hashToken } from '../src/security.js';
+import { members } from './member-fixture.js';
 
 async function availablePort() {
   const listener = createServer();
@@ -134,56 +135,40 @@ test('Phase 3 foundation against real PostgreSQL', { timeout: 120_000 }, async (
     assert.equal((await api('/v1/me', { token: expired })).status, 401);
   });
 
-  async function inviteAndJoin(email, role) {
-    const invite = await api(`${schoolPath}/invitations`, { method: 'POST', token: ownerToken, body: { email, role } });
-    assert.equal(invite.status, 201);
-    const joined = await api('/v1/auth/accept-invitation', { method: 'POST', body: { invitationToken: invite.body.invitationToken, name: email, password } });
-    assert.equal(joined.status, 201, JSON.stringify(joined.body));
-    return { token: await login(email), id: joined.body.userId, invitation: invite.body };
+  // Accounts are created ready to use; there are no invitation routes.
+  async function addMember(schoolId, email, role) {
+    const m = members(pool);
+    const joined = await m.acceptInvitation({ ...(await m.invite(null, schoolId, { email, role })), name: email, password });
+    return { token: await login(email), id: joined.userId };
   }
 
-  await t.test('single-use invitations enroll staff, admins and viewers into the same school', async () => {
-    const staff = await inviteAndJoin('staff@example.test', 'staff');
+  await t.test('staff, admins and viewers created in a school can sign in to it; invitation routes are gone', async () => {
+    const staff = await addMember(alpha.schoolId, 'staff@example.test', 'staff');
     staffToken = staff.token; staffId = staff.id;
-    const admin = await inviteAndJoin('admin@example.test', 'admin');
+    const admin = await addMember(alpha.schoolId, 'admin@example.test', 'admin');
     adminToken = admin.token; adminId = admin.id;
-    viewerToken = (await inviteAndJoin('viewer@example.test', 'viewer')).token;
+    viewerToken = (await addMember(alpha.schoolId, 'viewer@example.test', 'viewer')).token;
     assert.equal((await api(`${schoolPath}`, { token: staffToken })).body.id, alpha.schoolId);
-    assert.equal((await api('/v1/auth/accept-invitation', { method: 'POST', body: { invitationToken: staff.invitation.invitationToken, name: 'Reuse', password } })).status, 409);
-    const invite = await api(`${schoolPath}/invitations`, { method: 'POST', token: ownerToken, body: { email: 'concurrent@example.test', role: 'staff' } });
-    const results = await Promise.all([1, 2].map(() => api('/v1/auth/accept-invitation', { method: 'POST', body: { invitationToken: invite.body.invitationToken, name: 'Concurrent', password } })));
-    assert.deepEqual(results.map((result) => result.status).sort(), [201, 409]);
+    assert.equal((await api(`${schoolPath}/invitations`, { method: 'POST', token: ownerToken, body: { email: 'x@example.test', role: 'staff' } })).status, 404);
+    assert.equal((await api('/v1/auth/accept-invitation', { method: 'POST', body: { invitationToken: 'x'.repeat(43), name: 'X', password } })).status, 404);
   });
 
   await t.test('school isolation and roles reject forged scope and privilege escalation', async () => {
     for (const resource of ['', '/members', '/devices', '/audit']) {
       assert.equal((await api(`/v1/schools/${beta.schoolId}${resource}`, { token: ownerToken })).status, 403);
     }
-    assert.equal((await api(`/v1/schools/${beta.schoolId}/invitations`, { method: 'POST', token: ownerToken, body: { email: 'bad@example.test', role: 'admin' } })).status, 403);
     for (const token of [staffToken, viewerToken]) {
       assert.equal((await api(`${schoolPath}/members`, { token })).status, 403);
-      assert.equal((await api(`${schoolPath}/invitations`, { method: 'POST', token, body: { email: 'bad@example.test', role: 'admin' } })).status, 403);
       assert.equal((await api(`${schoolPath}/members/${adminId}`, { method: 'PATCH', token, body: { active: false } })).status, 403);
     }
-    assert.equal((await api(`${schoolPath}/invitations`, { method: 'POST', token: ownerToken, body: { email: 'bad@example.test', role: 'owner' } })).status, 400);
-    assert.equal((await api(`${schoolPath}/invitations`, { method: 'POST', token: ownerToken, body: { email: 'bad@example.test', role: 'staff', schoolId: beta.schoolId } })).status, 400);
     assert.equal((await api(`${schoolPath}/members/${alpha.ownerId}`, { method: 'PATCH', token: adminToken, body: { active: false } })).status, 403);
     assert.equal((await api(`${schoolPath}/members/${adminId.toUpperCase()}`, { method: 'PATCH', token: adminToken, body: { active: false } })).status, 409);
     assert.equal((await api(`${schoolPath}/members/${beta.ownerId}`, { method: 'PATCH', token: adminToken, body: { active: false } })).status, 404);
   });
 
-  await t.test('invitations expire, revoke, and cannot overwrite existing user passwords', async () => {
-    const input = { email: 'staff@example.test', role: 'viewer' };
-    const invitation = await api(`/v1/schools/${beta.schoolId}/invitations`, { method: 'POST', token: betaToken, body: input });
-    assert.equal((await api('/v1/auth/accept-invitation', { method: 'POST', body: { invitationToken: invitation.body.invitationToken, name: 'Impersonator', password: 'Different Long Password!' } })).status, 401);
-    assert.equal((await api('/v1/auth/accept-invitation', { method: 'POST', body: { invitationToken: invitation.body.invitationToken, name: 'Existing Staff', password } })).status, 201);
+  await t.test('one identity can belong to a second school with its existing password', async () => {
+    await addMember(beta.schoolId, 'staff@example.test', 'viewer');
     assert.equal((await api('/v1/me', { token: staffToken })).body.schools.length, 2);
-    for (const reason of ['expired', 'revoked']) {
-      const invite = await api(`${schoolPath}/invitations`, { method: 'POST', token: ownerToken, body: { email: `${reason}@example.test`, role: 'staff' } });
-      if (reason === 'expired') await pool.query("UPDATE invitations SET expires_at = now() - interval '1 second' WHERE id = $1", [invite.body.id]);
-      else assert.equal((await api(`${schoolPath}/invitations/${invite.body.id}`, { method: 'DELETE', token: ownerToken })).status, 204);
-      assert.equal((await api('/v1/auth/accept-invitation', { method: 'POST', body: { invitationToken: invite.body.invitationToken, name: 'Denied', password } })).status, 409);
-    }
   });
 
   await t.test('devices bind credentials to school and user and reject device-ID takeover', async () => {
@@ -219,10 +204,8 @@ test('Phase 3 foundation against real PostgreSQL', { timeout: 120_000 }, async (
     assert.equal((await api(`${schoolPath}/devices/${staffDevice.deviceId}`, { method: 'DELETE', token: ownerToken })).status, 204);
     const headers = { 'X-Scholar-Device-Id': staffDevice.deviceId, 'X-Scholar-Device-Token': staffDevice.deviceToken };
     assert.equal((await api(`${schoolPath}/device`, { token: staffToken, headers })).status, 401);
-    const invitation = await api(`${schoolPath}/invitations`, { method: 'POST', token: adminToken, body: { email: 'from-admin@example.test', role: 'staff' } });
     assert.equal((await api(`${schoolPath}/members/${adminId}`, { method: 'PATCH', token: ownerToken, body: { role: 'viewer' } })).status, 200);
-    assert.equal((await api(`${schoolPath}/invitations`, { method: 'POST', token: adminToken, body: { email: 'denied@example.test', role: 'staff' } })).status, 403);
-    assert.equal((await api('/v1/auth/accept-invitation', { method: 'POST', body: { invitationToken: invitation.body.invitationToken, name: 'Denied', password } })).status, 409);
+    assert.equal((await api(`${schoolPath}/members/${staffId}`, { method: 'PATCH', token: adminToken, body: { active: false } })).status, 403);
     assert.equal((await api(`${schoolPath}/members/${staffId}`, { method: 'PATCH', token: ownerToken, body: { active: false } })).status, 200);
     assert.equal((await api(`${schoolPath}`, { token: staffToken })).status, 403);
     assert.equal((await api(`/v1/schools/${beta.schoolId}`, { token: staffToken })).status, 200);

@@ -12,6 +12,7 @@ import { join, resolve } from "node:path";
 import { mkdir, copyFile } from "node:fs/promises";
 import { issueOwnerRecovery } from "../src/operator-recovery.js";
 import { outboxToken } from "./outbox-fixture.js";
+import { members } from "./member-fixture.js";
 
 test(
   "scoped workspaces, authorization epochs, activation and recovery against PostgreSQL",
@@ -88,11 +89,11 @@ test(
       });
     }
     async function member(email, assignment) {
-      const invite = await service.inviteWorkspace(token, school.schoolId, {
+      const invite = await members(pool).inviteWorkspace(token, school.schoolId, {
         email,
         assignment,
       });
-      const accepted = await service.acceptInvitation({
+      const accepted = await members(pool).acceptInvitation({
         invitationToken: invite.invitationToken,
         name: email,
         password,

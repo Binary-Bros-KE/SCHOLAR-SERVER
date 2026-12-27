@@ -1,7 +1,8 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
+import { requireSingleWorkspace } from "./single-workspace.js";
 import { fail } from "./errors.js";
 import * as v from "./validation.js";
-import { hashToken, issueToken } from "./security.js";
+import { hashToken } from "./security.js";
 import { workspaceRole } from "./domain/access.js";
 import { schoolDate } from "./domain/index.js";
 import { WEB_CONTEXT, authorizeWebAdmin } from "./web-context.js";
@@ -32,7 +33,7 @@ function date(x, optional = false) {
 const optional = (x, max = 100) =>
   x === null || x === "" ? null : v.text(x, max);
 
-export function createPeopleService(pool, { withSchool, deliver }) {
+export function createPeopleService(pool, { withSchool }) {
   async function authorize(c, schoolId, actor, membership, context) {
     if (membership.role === "owner" && membership.legacy_access) return;
     if (context?.workspace !== "admin") fail(403, "ADMIN_CONTEXT_REQUIRED");
@@ -88,10 +89,6 @@ export function createPeopleService(pool, { withSchool, deliver }) {
     if (revoke) {
       await c.query(
         "UPDATE devices SET revoked_at=COALESCE(revoked_at,now()) WHERE school_id=$1 AND user_id=$2",
-        [schoolId, userId],
-      );
-      await c.query(
-        "UPDATE invitations SET revoked_at=COALESCE(revoked_at,now()) WHERE school_id=$1 AND created_by=$2",
         [schoolId, userId],
       );
     }
@@ -160,14 +157,25 @@ export function createPeopleService(pool, { withSchool, deliver }) {
             : "";
         const after = query.after || null;
         if (after) v.uuid(after);
+        const status = query.status || "all";
+        if (!["all", "draft", "active", "suspended", "ended"].includes(status))
+          fail(400, "INVALID_INPUT");
         const rows = (
           await c.query(
-            `SELECT ${employeeSelect} FROM employees WHERE school_id=$1 AND ($2::uuid IS NULL OR id>$2) AND
+            `SELECT ${employeeSelect} FROM employees WHERE school_id=$1 AND ($2::uuid IS NULL OR id>$2) AND ($4='all' OR status=$4) AND
      ($3='' OR employee_number ILIKE '%'||$3||'%' OR first_name ILIKE '%'||$3||'%' OR last_name ILIKE '%'||$3||'%') ORDER BY id LIMIT 101`,
-            [schoolId, after, search],
+            [schoolId, after, search, status],
           )
         ).rows;
+        // Summary counts cover every employee, whatever the filter or search.
+        const stats = (
+          await c.query(
+            "SELECT count(*) FILTER (WHERE status='draft')::int AS draft,count(*) FILTER (WHERE status='active')::int AS active,count(*) FILTER (WHERE status='suspended')::int AS suspended,count(*) FILTER (WHERE status='ended')::int AS ended,count(*) FILTER (WHERE user_id IS NOT NULL AND status='active')::int AS accounts FROM employees WHERE school_id=$1",
+            [schoolId],
+          )
+        ).rows[0];
         return {
+          stats,
           employees: rows.slice(0, 100),
           next: rows.length > 100 ? rows[99].id : null,
           departments: (
@@ -225,12 +233,6 @@ export function createPeopleService(pool, { withSchool, deliver }) {
                 )
               ).rows
             : [],
-          invitations: (
-            await c.query(
-              'SELECT id,email,expires_at AS "expiresAt",accepted_at AS "acceptedAt",revoked_at AS "revokedAt",workspace_payload AS assignment FROM invitations WHERE school_id=$1 AND employee_id=$2 ORDER BY created_at DESC LIMIT 30',
-              [schoolId, id],
-            )
-          ).rows,
           history: (
             await c.query(
               'SELECT sequence::text,event,reason,effective_on::text AS "effectiveOn",snapshot,created_at AS "createdAt" FROM employee_events WHERE school_id=$1 AND employee_id=$2 ORDER BY sequence DESC LIMIT 100',
@@ -280,13 +282,11 @@ export function createPeopleService(pool, { withSchool, deliver }) {
         "employee.status",
         "employee.rehire",
         "account.link",
-        "account.invite",
         "account.status",
         "assignment.set",
         "assignment.remove",
         "device.revoke",
         "session.revoke",
-        "invitation.revoke",
       ];
       if (!allowed.includes(request.action)) fail(400, "INVALID_COMMAND");
       return within(token, schoolId, context, async (c, actor) => {
@@ -455,10 +455,6 @@ export function createPeopleService(pool, { withSchool, deliver }) {
               await invalidate(c, schoolId, row.userId, true);
             }
             await c.query(
-              "UPDATE invitations SET revoked_at=COALESCE(revoked_at,now()) WHERE school_id=$1 AND employee_id=$2 AND accepted_at IS NULL",
-              [schoolId, id],
-            );
-            await c.query(
               "UPDATE employees SET status=$3,end_date=$4,version=version+1,updated_at=now() WHERE school_id=$1 AND id=$2",
               [
                 schoolId,
@@ -535,42 +531,6 @@ export function createPeopleService(pool, { withSchool, deliver }) {
               [schoolId, id, input.userId],
             );
             result = { linked: true };
-          } else if (action === "account.invite") {
-            v.fields(input, ["version", "reason", "email", "assignment"]);
-            if (row.status !== "active" || row.userId)
-              fail(409, "EMPLOYEE_NOT_INVITABLE");
-            await assignment(c, schoolId, input.assignment);
-            const email = v.email(input.email),
-              invitationToken = issueToken(),
-              invitationId = randomUUID();
-            await c.query(
-              "UPDATE invitations SET revoked_at=COALESCE(revoked_at,now()) WHERE school_id=$1 AND employee_id=$2 AND accepted_at IS NULL",
-              [schoolId, id],
-            );
-            await c.query(
-              "INSERT INTO invitations(id,school_id,email,role,token_hash,created_by,expires_at,workspace_payload,employee_id) VALUES($1,$2,$3,'staff',$4,$5,now()+interval '24 hours',$6,$7)",
-              [
-                invitationId,
-                schoolId,
-                email,
-                hashToken(invitationToken),
-                actor,
-                input.assignment,
-                id,
-              ],
-            );
-            await deliver(c, {
-              recipient: email,
-              kind: "staff-activation",
-              token: invitationToken,
-              schoolId,
-              expiresAt: new Date(Date.now() + 86400000),
-            });
-            result = {
-              invitationId,
-              invitationToken,
-              delivery: "operator-handoff",
-            };
           } else if (action === "account.status") {
             v.fields(input, ["version", "reason", "active"]);
             if (typeof input.active !== "boolean" || !row.userId)
@@ -600,6 +560,7 @@ export function createPeopleService(pool, { withSchool, deliver }) {
               if (row.status !== "active") fail(409, "EMPLOYEE_INACTIVE");
               await assignment(c, schoolId, input.assignment);
               const a = input.assignment;
+              await requireSingleWorkspace(c, schoolId, row.userId, a.workspace);
               await c.query(
                 "INSERT INTO workspace_assignments(school_id,user_id,workspace,role,scope_ids) VALUES($1,$2,$3,$4,$5) ON CONFLICT(school_id,user_id,workspace) DO UPDATE SET role=EXCLUDED.role,scope_ids=EXCLUDED.scope_ids",
                 [schoolId, row.userId, a.workspace, a.role, a.scopeIds],
@@ -648,19 +609,6 @@ export function createPeopleService(pool, { withSchool, deliver }) {
             )
               fail(404, "NOT_FOUND");
             result = { revoked: true };
-          } else if (action === "invitation.revoke") {
-            v.fields(input, ["version", "reason", "invitationId"]);
-            v.uuid(input.invitationId);
-            if (
-              !(
-                await c.query(
-                  "UPDATE invitations SET revoked_at=COALESCE(revoked_at,now()) WHERE school_id=$1 AND employee_id=$2 AND id=$3 AND accepted_at IS NULL",
-                  [schoolId, id, input.invitationId],
-                )
-              ).rowCount
-            )
-              fail(404, "NOT_FOUND");
-            result = { revoked: true };
           }
           if (action !== "employee.status")
             await c.query(
@@ -677,12 +625,9 @@ export function createPeopleService(pool, { withSchool, deliver }) {
           await audit(c, schoolId, actor, action, id, {
             version: result.version ?? null,
           });
-        // Never store handoff secrets in receipts. Lost invitation responses require reissue.
-        const stored = { ...result };
-        delete stored.invitationToken;
         await c.query(
           "INSERT INTO people_commands(school_id,operation_id,actor_id,request_hash,response) VALUES($1,$2,$3,$4,$5)",
-          [schoolId, request.operationId, actor, hash, stored],
+          [schoolId, request.operationId, actor, hash, result],
         );
         return result;
       });
